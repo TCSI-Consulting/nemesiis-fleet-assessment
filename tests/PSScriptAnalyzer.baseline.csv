@@ -1,0 +1,7 @@
+"File","Rule","Count"
+"src/Invoke-NemesIISAssessment.ps1","PSAvoidUsingEmptyCatchBlock","31"
+"src/Invoke-NemesIISAssessment.ps1","PSReviewUnusedParameter","1"
+"src/Invoke-NemesIISAssessment.ps1","PSUseApprovedVerbs","1"
+"src/Invoke-NemesIISAssessment.ps1","PSUseDeclaredVarsMoreThanAssignments","1"
+"src/Invoke-NemesIISAssessment.ps1","PSUseShouldProcessForStateChangingFunctions","1"
+"src/reporting/Syncro.ps1","PSUseShouldProcessForStateChangingFunctions","1"

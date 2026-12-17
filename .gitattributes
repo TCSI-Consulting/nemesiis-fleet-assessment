@@ -1,0 +1,11 @@
+# Line endings are never converted. Every text file is stored and checked out with LF.
+# Release files must stay byte-identical to what is run on servers (see docs/architecture.md).
+* text=auto eol=lf
+*.ps1 text eol=lf
+*.psd1 text eol=lf
+*.psm1 text eol=lf
+*.csv text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.zip binary
+*.evtx binary

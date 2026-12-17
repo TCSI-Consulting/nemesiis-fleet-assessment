@@ -1,0 +1,23 @@
+# Release output
+dist/
+
+# Customer evidence and collector output: never commit (rule 9)
+*.zip
+*.evtx
+*.etl
+NemesIIS_*.json
+Run_*.log
+Targeted_*
+Evidence_*
+u_ex*.log
+*.log
+evidence/
+input/
+
+
+# OS and editor clutter
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json

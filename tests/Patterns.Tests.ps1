@@ -1,0 +1,164 @@
+# Pattern tests. The regexes and functions are loaded from the collector with the PowerShell AST,
+# so the tests exercise exactly what ships. If a case disagrees with the documented expected behaviour, stop and report it to the maintainer;
+# do not change the expectation to make it pass.
+# Pester 5. Plain ASCII, LF.
+
+BeforeAll {
+    . (Join-Path $PSScriptRoot 'Common.ps1')
+    $p = Get-ScriptAst $script:CollectorPath
+    $script:RxArtexNum = Get-VariableAssignmentValue $p.Ast 'rxArtexNum'
+    $script:RxArtexName = Get-VariableAssignmentValue $p.Ast 'rxArtexName'
+    $script:RxMarker = Get-VariableAssignmentValue $p.Ast 'rxMarker'
+    # v1.17: request rules used by Get-RequestRule (HTTPERR), loaded under the names the collector uses.
+    foreach ($n in @('rxBreakout', 'rxCarrier', 'rxHuntressPath', 'rxExchCert', 'rxReadback', 'rxCookieless', 'rxTravRaw', 'rxTravDec')) {
+        Set-Variable -Scope Script -Name $n -Value (Get-VariableAssignmentValue $p.Ast $n)
+    }
+    foreach ($fn in @('Get-SystemWebFixedBuild', 'Get-CompiledRecordRule', 'Test-DefenderLogFileOnly', 'Get-RequestRule', 'Get-CompileLanguage')) {
+        . ([scriptblock]::Create((Get-FunctionDefinitionText $p.Ast $fn)))
+    }
+    function U([int]$code) { return [string][char]$code }
+    # Define Get-DecodedCommand from its own source text, in this scope only.
+    . ([scriptblock]::Create((Get-FunctionDefinitionText $p.Ast 'Get-DecodedCommand')))
+
+    function Get-ArtexResult([string]$cmd) {
+        # Mirrors Classify4688: raw command line plus decoded text; the number marker is checked before the name.
+        $decoded = Get-DecodedCommand $cmd
+        $all = if ($decoded) { "$cmd $decoded" } else { $cmd }
+        if ($all -match $script:RxArtexNum) { return 'PROC-ARTEX-MARKER' }
+        if ($all -match $script:RxArtexName) { return 'PROC-ARTEX-NAME' }
+        return 'None'
+    }
+}
+
+Describe 'ARTEX command-line markers (v1.16)' {
+    It '<Cmd> -> <Expected>' -TestCases @(
+        @{ Cmd = 'cmd /c echo artex-7421'; Expected = 'PROC-ARTEX-MARKER' }
+        @{ Cmd = 'cmd /c echo ARTEX_12'; Expected = 'PROC-ARTEX-MARKER' }
+        @{ Cmd = 'cmd.exe /c echo artex 3 & whoami'; Expected = 'PROC-ARTEX-MARKER' }
+        @{ Cmd = 'cmd /c echo artex:44'; Expected = 'PROC-ARTEX-MARKER' }
+        @{ Cmd = 'powershell -c "Write-Output artex"'; Expected = 'PROC-ARTEX-NAME' }
+        @{ Cmd = 'C:\tools\cartex.exe /run 5'; Expected = 'None' }
+        @{ Cmd = 'cmd /c echo artexample 7'; Expected = 'None' }
+        @{ Cmd = 'net user ClearTextPassword'; Expected = 'None' }
+        @{ Cmd = 'powershell -enc YwBtAGQAIAAvAGMAIABlAGMAaABvACAAYQByAHQAZQB4AC0ANwA0ADIAMQA='; Expected = 'PROC-ARTEX-MARKER' }
+    ) {
+        param($Cmd, $Expected)
+        Get-ArtexResult $Cmd | Should -BeExactly $Expected
+    }
+}
+
+Describe 'Get-DecodedCommand' {
+    It 'decodes -enc to the original command' {
+        Get-DecodedCommand 'powershell -enc YwBtAGQAIAAvAGMAIABlAGMAaABvACAAYQByAHQAZQB4AC0ANwA0ADIAMQA=' | Should -BeExactly 'cmd /c echo artex-7421'
+    }
+    It 'accepts abbreviation <Switch>' -TestCases @(
+        @{ Switch = '-e' }, @{ Switch = '-ec' }, @{ Switch = '-en' }, @{ Switch = '-enc' }, @{ Switch = '-EncodedCommand' }, @{ Switch = '/enc' }
+    ) {
+        param($Switch)
+        Get-DecodedCommand "powershell.exe $Switch YwBtAGQAIAAvAGMAIABlAGMAaABvACAAYQByAHQAZQB4AC0ANwA0ADIAMQA=" | Should -BeExactly 'cmd /c echo artex-7421'
+    }
+    It 'returns nothing for a switch that is not an EncodedCommand abbreviation' {
+        Get-DecodedCommand 'powershell.exe -ExecutionPolicy YwBtAGQAIAAvAGMAIABlAGMAaABvACAAYQByAHQAZQB4AC0ANwA0ADIAMQA=' | Should -BeExactly ''
+    }
+    It 'returns nothing for a short command line' { Get-DecodedCommand 'cmd /c dir' | Should -BeExactly '' }
+}
+
+Describe 'NemesIIS request marker (rxMarker)' {
+    It '<Text> -> <Match>' -TestCases @(
+        @{ Text = 'GET /x NMS:0a1b2c3d4e'; Match = $true }
+        @{ Text = 'X-NemesIIS: 1'; Match = $true }
+        @{ Text = '__NEM_payload'; Match = $true }
+        @{ Text = 'GET /owa/ NMS:zz'; Match = $false }
+        @{ Text = 'GET /owa/auth/logon.aspx'; Match = $false }
+    ) {
+        param($Text, $Match)
+        ($Text -match $script:RxMarker) | Should -Be $Match
+    }
+}
+
+Describe 'Breakout characters (rxBreakout, v1.17 adds U+2029 and U+FF02)' {
+    It '<Name> -> <Match>' -TestCases @(
+        @{ Name = 'U+201C raw'; Code = 0x201C; Text = ''; Match = $true }
+        @{ Name = 'U+201D raw'; Code = 0x201D; Text = ''; Match = $true }
+        @{ Name = 'U+2028 raw'; Code = 0x2028; Text = ''; Match = $true }
+        @{ Name = 'U+2029 raw'; Code = 0x2029; Text = ''; Match = $true }
+        @{ Name = 'U+FF02 raw'; Code = 0xFF02; Text = ''; Match = $true }
+        @{ Name = 'U+2029 UTF-8'; Code = 0; Text = '/a%E2%80%A9b'; Match = $true }
+        @{ Name = 'U+FF02 UTF-8 lower case'; Code = 0; Text = '/a%ef%bc%82b'; Match = $true }
+        @{ Name = 'U+2029 %u'; Code = 0; Text = '/a%u2029b'; Match = $true }
+        @{ Name = 'U+FF02 %u'; Code = 0; Text = '/a%uFF02b'; Match = $true }
+        @{ Name = 'U+202A (not a breakout)'; Code = 0; Text = '/a%E2%80%AAb'; Match = $false }
+        @{ Name = 'ASCII quote'; Code = 0; Text = '/a"b'; Match = $false }
+    ) {
+        param($Name, $Code, $Text, $Match)
+        $t = if ($Code) { '/a' + (U $Code) + 'b' } else { $Text }
+        ($t -match $script:rxBreakout) | Should -Be $Match -Because $Name
+    }
+}
+
+Describe 'System.Web.dll fixed build (Get-SystemWebFixedBuild, v1.17)' {
+    # Values from the December 8 2026 .NET updates; every patched server in the v1.16 fleet run (Dec 15 2026) had exactly
+    # 4.8.4813.0 (.NET 4.8) or 4.8.9366.0 (.NET 4.8.1); the unpatched Server 2012 R2 Essentials server had 4.8.4676.0.
+    It '<File> -> fixed from <Fixed>, fixed now <IsFixed>' -TestCases @(
+        @{ File = '4.8.9366.0'; Fixed = '4.8.9366.0'; IsFixed = $true }
+        @{ File = '4.8.9400.0'; Fixed = '4.8.9366.0'; IsFixed = $true }
+        @{ File = '4.8.9300.0'; Fixed = '4.8.9366.0'; IsFixed = $false }
+        @{ File = '4.8.4813.0'; Fixed = '4.8.4813.0'; IsFixed = $true }
+        @{ File = '4.8.4676.0'; Fixed = '4.8.4813.0'; IsFixed = $false }
+    ) {
+        param($File, $Fixed, $IsFixed)
+        $fb = Get-SystemWebFixedBuild ([version]$File)
+        [string]$fb | Should -BeExactly $Fixed
+        ([version]$File -ge $fb) | Should -Be $IsFixed
+    }
+    It 'returns nothing for a branch without a mapped build (<File>)' -TestCases @(@{ File = '4.7.4152.0' }, @{ File = '4.6.1590.0' }, @{ File = '2.0.50727.9000' }) {
+        param($File)
+        Get-SystemWebFixedBuild ([version]$File) | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'ASP.NET build records (Get-CompiledRecordRule, v1.17)' {
+    BeforeAll {
+        $script:Rec = '<?xml version="1.0" encoding="utf-8"?><preserve resultType="3" virtualPath="VP" hash="1" assembly="App_Web_x" type="ASP.default_aspx"><filedeps><filedep name="VP" /></filedeps></preserve>'
+    }
+    It 'an ordinary page is not flagged' { Get-CompiledRecordRule ($script:Rec.Replace('VP', '/default.aspx')) | Should -BeNullOrEmpty }
+    It 'U+2028 in the virtual path is Strong' { (Get-CompiledRecordRule ($script:Rec.Replace('VP', '/a' + (U 0x2028) + 'b.aspx'))).Rule | Should -BeExactly 'FILE-ASPNET-COMPILED-EXPLOIT-PATH' }
+    It 'U+2029 as an XML character reference is Strong' { (Get-CompiledRecordRule ($script:Rec.Replace('VP', '/a&#x2029;b.aspx'))).Tier | Should -BeExactly 'Strong' }
+    It 'U+FF02 as a decimal reference is Strong' { (Get-CompiledRecordRule ($script:Rec.Replace('VP', '/a&#65282;b.aspx'))).Tier | Should -BeExactly 'Strong' }
+    It 'the WinSxS aspnet_webadmin carrier alone is Suspicious' {
+        $r = Get-CompiledRecordRule ($script:Rec.Replace('VP', '/WinSxS/amd64_aspnet_webadmin_b03f5f7f11d50a3a/default.aspx'))
+        $r.Rule | Should -BeExactly 'FILE-ASPNET-COMPILED-CARRIER-PATH'; $r.Tier | Should -BeExactly 'Suspicious'
+    }
+}
+
+Describe 'Defender detections on log files (Test-DefenderLogFileOnly, v1.17)' {
+    It '<Path> -> <Expected>' -TestCases @(
+        @{ Path = 'file:_\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy3\Apache24\logs\access.log; file:_C:\Apache24\logs\error.log'; Expected = $true }
+        @{ Path = 'file:_C:\logs\A.LOG'; Expected = $true }
+        @{ Path = 'file:_F:\u1\webplus2017\curl.exe'; Expected = $false }
+        @{ Path = 'file:_C:\a\access.log; file:_C:\a\x.exe'; Expected = $false }
+        @{ Path = ''; Expected = $false }
+    ) {
+        param($Path, $Expected)
+        Test-DefenderLogFileOnly $Path | Should -Be $Expected
+    }
+}
+
+Describe 'HTTPERR request rules (Get-RequestRule, v1.17)' {
+    It '<Uri> -> <Rule>' -TestCases @(
+        @{ Uri = '/owa/x?NMS:0a1b2c3d4e'; Rule = 'IIS-REQ-NEMESIIS-MARKER' }
+        @{ Uri = '/a/(x(abc))/default.aspx'; Rule = 'IIS-REQ-105519-SHAPE' }
+        @{ Uri = '/.../.../WinSxS/x/aspnet_webadmin%EF%BC%82x'; Rule = 'IIS-REQ-NEMESIIS-SHAPE' }
+        @{ Uri = '/%2e%2e/WebResource.axd?d=1'; Rule = 'IIS-REQ-105519-TRAVERSAL-AXD' }
+        @{ Uri = '/owa/auth/logon.aspx'; Rule = '' }
+    ) {
+        param($Uri, $Rule)
+        $dec = [Uri]::UnescapeDataString($Uri)
+        Get-RequestRule $Uri $dec | Should -BeExactly $Rule
+    }
+}
+
+Describe 'Compilation language (Get-CompileLanguage, v1.17, information only)' {
+    It 'reads defaultLanguage from the compilation element' { Get-CompileLanguage '<configuration><system.web><compilation debug="false" defaultLanguage="c#"/></system.web></configuration>' | Should -BeExactly 'c#' }
+    It 'ignores a commented-out compilation element' { Get-CompileLanguage '<system.web><!-- <compilation defaultLanguage="vb"/> --><compilation debug="false"/></system.web>' | Should -BeExactly '' }
+}

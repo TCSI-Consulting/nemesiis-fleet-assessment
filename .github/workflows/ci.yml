@@ -1,0 +1,64 @@
+# Static checks. Runs under Windows PowerShell 5.1, the version the collector targets.
+# Keep this job short: Windows runner minutes cost more than Linux.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: static checks (Windows PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      # actions/checkout v7.0.1, pinned by commit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Confirm no line-ending conversion on checkout (.gitattributes)
+        run: |
+          $crlf = @(git ls-files --eol | Select-String 'w/crlf')
+          if ($crlf.Count) { $crlf; throw 'CRLF found in the working tree' }
+
+      - name: Install pinned test modules
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSVersionTable.PSVersion
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Install-Module Pester -RequiredVersion 5.9.1 -Scope CurrentUser -Force -SkipPublisherCheck
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
+
+      - name: Run Pester (parse, encoding, versions, stages, IOC, read-only guard, secrets, analyzer, patterns)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw "Expected Windows PowerShell 5.1, got $($PSVersionTable.PSVersion)" }
+          Import-Module Pester -RequiredVersion 5.9.1
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0
+          $c = New-PesterConfiguration
+          $c.Run.Path = 'tests'
+          $c.Run.Exit = $true
+          $c.Output.Verbosity = 'Detailed'
+          $c.TestResult.Enabled = $true
+          $c.TestResult.OutputPath = 'pester-results.xml'
+          Invoke-Pester -Configuration $c
+
+      - name: Build every scan config in config/ and record the hashes (test builds, not releases)
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($c in @(Get-ChildItem config\*.psd1 | ForEach-Object FullName)) {
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\Build-Release.ps1 -ConfigPath $c -AllowNonMain
+            if ($LASTEXITCODE -ne 0) { throw "build failed for $c" }
+          }
