@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1 (2026-12-17): NemesIIS Autohunt worm checks
+
+- Checks for the self-spreading worm that Microsoft described on December 15, 2026: its scheduled tasks, loader files and
+  running processes, its domains and paths in command lines and script blocks, Defender exclusions and detections for the
+  loader, the `nmsadm` account (ESET), and signs that the server is scanning others (point in time).
+- Embedded IOC feed v1.8: the worm's 4 SHA-256 values, 5 domains and 2 IP addresses from Microsoft.
+- New parameter `OutboundScanMinAddresses` (default 100).
+- Tested before release on Windows Server 2016 and 2022 (IIS, Exchange, RD Gateway): no worm findings on those servers
+  and results otherwise the same as v2.0.
+
 ## v2.0 (2026-12-17): first public release
 
 - One generic collector, `Invoke-NemesIISAssessment.ps1`, for NemesIIS (CVE-2026-142748), CVE-2026-105519 and iis2bleed

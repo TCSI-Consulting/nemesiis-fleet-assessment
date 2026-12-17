@@ -1,5 +1,5 @@
 <#
-NemesIIS / IIS OOB assessment and evidence collector v2.0
+NemesIIS / IIS OOB assessment and evidence collector v2.1
 Windows PowerShell 5.1. Windows Server 2016, 2019, 2022 and 2025.
 
 READ-ONLY with respect to server configuration. No patching, restarts, quarantine,
@@ -87,11 +87,24 @@ v2.0 (Dec 17 2026; generic split):
                     -ConfigPath loads a .psd1 at run time instead of the embedded one.
   Names             script Invoke-NemesIISAssessment, JSON schema NemesIIS-Assessment-v2.0, JSON key AlertPlan (was
                     SyncroAlertPlan), -NoReporting (alias -NoSyncro).
+v2.1 (Dec 17 2026; sources: Microsoft Security Blog Dec 11 2026, "December 15, 2026, update" (NemesIIS Autohunt worm);
+      ESET research Dec 14 2026 as reported by Security Affairs and The Hacker News (account name only)):
+  IOC feed v1.8     Microsoft's worm and loader SHA-256 values, five domains and two addresses.
+  Defender          Worm:Win32/IISNemes.A (already Strong) and the loader names Trojan:Win64/Convagent.DA!MTB and .DB!MTB are Strong.
+  Persistence       scheduled tasks WinDefUpd and WinDefUpdBoot are Strong (task list and Security 4698).
+  Loader            iis.exe, iisadmin.exe, iisadmin.exe.exe, dll.exe (any folder) and dllhost.exe outside the Windows system
+                    folders: Suspicious as files or running processes; Strong when an IIS worker started them.
+  Commands          worm domains, /sys/iis.exe, /sys/sihosts.exe, iispost.php or 'autohunt' in a process command line, a
+                    PowerShell script block or a scheduled task action is Strong.
+  Account           a local or domain account named nmsadm (ESET) is Strong; its creation (Security 4720) too.
+  Exclusions        a Defender exclusion naming a loader file or worm indicator is Strong (current settings and event 5007).
+  Spreading         ipdeny.com in the DNS cache, or one process with open connections to -OutboundScanMinAddresses or more
+                    public addresses on ports 80 and 443 at run time, is Suspicious (point in time).
 
 Examples (elevated PowerShell, or an RMM running as SYSTEM):
-  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.0.ps1
-  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.0.ps1 -ReviewStartUtc 2026-12-08T00:00:00Z -FocusStartUtc 2026-12-10T14:45:00Z -FocusEndUtc 2026-12-10T20:15:00Z
-  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.0.ps1 -EvidenceMode Never   (fleet triage, no full logs)
+  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.1.ps1
+  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.1.ps1 -ReviewStartUtc 2026-12-08T00:00:00Z -FocusStartUtc 2026-12-10T14:45:00Z -FocusEndUtc 2026-12-10T20:15:00Z
+  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.1.ps1 -EvidenceMode Never   (fleet triage, no full logs)
 #>
 [CmdletBinding()]
 param(
@@ -109,6 +122,7 @@ param(
  [int]$MaxIisLogFiles = 400,
  [int]$MaxIisHits = 1000,
  [int]$CrashWindowSeconds = 60,                # v1.15: request shape and IIS worker crash correlation window
+ [int]$OutboundScanMinAddresses = 100,         # v2.1: public addresses on ports 80/443 one process must hold open to count as scanning
  [int]$MaxEventsPerQuery = 200000,
  [string]$IocCsvPath = '',
  [Alias('NoSyncro')][switch]$NoReporting,                                                   # Local files only, whatever adapter the config names
@@ -116,8 +130,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '2.0'
-$ScriptName = 'Invoke-NemesIISAssessment-v2.0.ps1'
+$ScriptVersion = '2.1'
+$ScriptName = 'Invoke-NemesIISAssessment-v2.1.ps1'
 # v2.0: every copy of this script carries this text, so PowerShell script blocks that hold it are skipped as the collector's own.
 $SelfScriptMarker = 'NemesIIS-Assessment self-marker'
 $Inv = [Globalization.CultureInfo]::InvariantCulture
@@ -291,7 +305,7 @@ try {
 } catch { Note 'PowerShellCopy' "PowerShell Operational log not copied at the start of the run: $($_.Exception.Message)" }
 $status.PowerShellCopyAtStart = if ($psEarlyOk) { 'Copied' } else { 'NotCopied' }
 
-# ---------- Embedded IOC feed (identical to ioc/NemesIIS-IOCs.csv, feed v1.7) ----------
+# ---------- Embedded IOC feed (identical to ioc/NemesIIS-IOCs.csv, feed v1.8) ----------
 $EmbeddedIocCsv = @'
 Type,Value,Context,Verified
 sha256,1a7e72ba208a6bf250530ff5b7796fda7aa23fb7db9ddcde0f894675b48529c0,recovery-stage.ps1,Huntress 2026-12-10
@@ -326,8 +340,19 @@ ip,134.255.225.217,Miner payload host (port 8082),Huntress 2026-12-10
 ip,180.71.194.241,Script host (port 4999),Huntress 2026-12-10
 ip,38.242.137.130,Miner payload host (port 7000),Huntress 2026-12-10
 ip,59.96.60.100,Script host (port 6767),Huntress 2026-12-10
+sha256,3915ffe2f8f9bf922b3c2932bc36567d3502eb3d4ea39c6227ebb178715e5647,NemesIIS Autohunt loader (iis.exe / iisadmin.exe.exe),Microsoft 2026-12-15
+sha256,9a58148e4e1c76300bfb963558d0c8a66bee0a7f8a724ec91b6b3b05c0081b83,NemesIIS Autohunt loader,Microsoft 2026-12-15
+sha256,02c28d2dc4913434607a15947b93dc7c6185f7009f190bac8fc648e2d681fd41,NemesIIS Autohunt worm,Microsoft 2026-12-15
+sha256,31ded54b265bfca16fcf092de87066e39c57c492a80ad967b5d4cc21998c7ac3,NemesIIS Autohunt worm,Microsoft 2026-12-15
+domain,i.jiancai008.com,Worm payload host (/sys/iis.exe),Microsoft 2026-12-15
+domain,site.jiancai008.com,Worm reporting (/post.php port 88),Microsoft 2026-12-15
+domain,i.zhzy999.net,Worm payload host (/sys/iis.exe),Microsoft 2026-12-15
+domain,x.trustx.cc,Worm payload host and reporting (/iispost.php),Microsoft 2026-12-15
+domain,i.vietnam852.com,Worm payload host (ports 80 and 88),Microsoft 2026-12-15
+ip,103.169.206.73,Worm payload host (i.jiancai008.com),Microsoft 2026-12-15
+ip,177.104.169.18,Worm reporting (site.jiancai008.com and x.trustx.cc),Microsoft 2026-12-15
 '@
-$ExpectedEmbeddedIocSha256 = '23323cf4e1079209dbcbaed09bcb683fb39a9cb225bca8067d64599ae0144da6'
+$ExpectedEmbeddedIocSha256 = 'f00acfa9a71bba96cea7b70e3c40a6204b1486e95c64e572f117c25753451522'
 
 # ===================================================================================
 Step 'OS, roles, services and IIS sites'
@@ -849,6 +874,60 @@ $rxArtexName = '(?i)(?<![a-z0-9])artex(?![a-z])'      # v1.16: ARTEX name alone
 $rxReconMarkerCmd = '(?i)HELLO_|MARKER_|echo\s+"==='   # v1.14: Microsoft recon-to-payload hunting markers (w3wp children only)
 $rxPsSusp = '(?i)machineKey|AutoGenKey|EdgeComponentStaging|Invoke-ConPtyShell|GodPotato|PrintSpoofer|EtherHiding|xmrig|NEMESIIS|(?<![a-z0-9])artex(?![a-z])'
 $rxPsReview = '(?i)DownloadString|DownloadFile|FromBase64String.*IEX|IEX\s*\(|Net\.WebClient'
+# v2.1: NemesIIS Autohunt worm (Microsoft Security Blog Dec 11 2026, "December 15, 2026, update"; ESET Dec 14 2026 for the account).
+# Indicators in command lines, script blocks, task actions and exclusions: the worm's domains, payload paths, report page and name.
+$rxWormIndicator = '(?i)jiancai008\.com|zhzy999\.net|trustx\.cc|vietnam852\.com|/sys/(iis|sihosts)\.exe|iispost\.php|(?<![a-z0-9])autohunt(?![a-z])'
+# Loader file names (Microsoft: iis.exe, iisadmin.exe.exe, iisadmin.exe, dllhost.exe, dll.exe; the list is not exhaustive).
+$rxWormLoaderName = '(?i)^(iis|iisadmin|iisadmin\.exe|dll)\.exe$'
+$rxWormTaskName = '(?i)^WinDefUpd(Boot)?$'   # SYSTEM tasks every 30 minutes and at logon (Microsoft)
+$wormAccountName = 'nmsadm'                     # hidden local administrator (ESET, one cluster)
+function Get-WormLoaderTier([string]$path) {
+ # 'Suspicious' for a loader file name. dllhost.exe is a Windows program, so it counts only outside the Windows system folders.
+ if (!$path) { return '' }
+ $p = [Environment]::ExpandEnvironmentVariables($path.Trim().Trim('"'))
+ $leaf = ($p -split '[\\/]')[-1]
+ if ($leaf -match $rxWormLoaderName) { return 'Suspicious' }
+ if ($leaf -match '(?i)^dllhost\.exe$' -and $p -match '\\' -and $p -notmatch '(?i)^(\\\\\?\\|\\\?\?\\)?([a-z]:)?\\Windows\\(System32|SysWOW64|WinSxS)\\') { return 'Suspicious' }
+ return ''
+}
+function Get-WormExclusionTier([string]$x) {
+ # Microsoft: the loader adds its install paths and processes to Defender exclusions. A loader name or worm indicator is
+ # 'Strong'; a bare dllhost.exe or one in the Windows system folders is 'Suspicious'; anything else ''.
+ if (!$x) { return '' }
+ $v = [Environment]::ExpandEnvironmentVariables($x.Trim().Trim('"')).TrimEnd('\')
+ if ($v -match $rxWormIndicator) { return 'Strong' }
+ $leaf = ($v -split '[\\/]')[-1]
+ if ($leaf -match $rxWormLoaderName) { return 'Strong' }
+ if ($leaf -match '(?i)^dllhost\.exe$') { if ($v -match '\\' -and $v -notmatch '(?i)^([a-z]:)?\\Windows\\(System32|SysWOW64)\\') { return 'Strong' }; return 'Suspicious' }
+ return ''
+}
+function Test-PublicAddress([string]$a) {
+ # True for a globally routed unicast address (not private, loopback, link-local, carrier-grade NAT, multicast or unspecified).
+ $ip = $null; if (![Net.IPAddress]::TryParse($a, [ref]$ip)) { return $false }
+ if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+ $b = $ip.GetAddressBytes()
+ if ($b.Length -eq 4) {
+  if ($b[0] -eq 0 -or $b[0] -eq 10 -or $b[0] -eq 127 -or $b[0] -ge 224) { return $false }
+  if (($b[0] -eq 169 -and $b[1] -eq 254) -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) -or ($b[0] -eq 192 -and $b[1] -eq 168) -or ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127)) { return $false }
+  return $true
+ }
+ if ($ip.IsIPv6LinkLocal -or $ip.IsIPv6SiteLocal -or $ip.IsIPv6Multicast -or $ip.Equals([Net.IPAddress]::IPv6Loopback) -or $ip.Equals([Net.IPAddress]::IPv6Any) -or (($b[0] -band 0xFE) -eq 0xFC)) { return $false }
+ return $true
+}
+function Get-OutboundWebFanout($conns, [int]$min) {
+ # v2.1: per process, the distinct public addresses it holds open (SynSent or Established) on ports 80 and 443 at run time.
+ # The worm scans whole /16 blocks on 80 and 443 with 512 threads (Microsoft), so one process reaching many addresses at once stands out.
+ $by = @{}
+ foreach ($c in @($conns)) {
+  if (@(80, 443) -notcontains [int]$c.RemotePort) { continue }
+  if (@('SynSent', 'Established') -notcontains [string]$c.State) { continue }
+  if (!(Test-PublicAddress ([string]$c.RemoteAddress))) { continue }
+  $k = [string]$c.OwningProcess
+  if (!$by.ContainsKey($k)) { $by[$k] = New-Object 'System.Collections.Generic.HashSet[string]' }
+  [void]$by[$k].Add([string]$c.RemoteAddress)
+ }
+ return @($by.Keys | ForEach-Object { [pscustomobject]@{ Pid = [int]$_; Addresses = $by[$_].Count; Scanning = ($by[$_].Count -ge $min) } } | Sort-Object Addresses -Descending)
+}
 $events = [System.Collections.Generic.List[object]]::new()
 $seen = New-Object 'System.Collections.Generic.HashSet[string]'
 function AddEventRow($ev, [string]$rule, [string]$tier) {
@@ -881,6 +960,7 @@ function Classify4688($ev, [string]$sourceRule) {
  $parentIsW3wp = $parent -match '(?i)\\w3wp\.exe$'
  $t = $ev.TimeCreated.ToUniversalTime()
  if ($rxSelfPath -and $cmd -match $rxSelfPath) { return }   # never flag the site's own tooling (ScanConfig SelfPathPrefixes)
+ if ($cmdAll -match $rxWormIndicator) { AddEventRow $ev 'PROC-WORM-INDICATOR' 'Strong'; AddFinding 'Strong' 'PROC-WORM-INDICATOR' 'BuiltIn:Security4688' $t "$leaf parent $(Split-Path $parent -Leaf): NemesIIS Autohunt worm indicator '$([regex]::Match($cmdAll, $rxWormIndicator).Value)' in the command line: $shown" 'Targeted\Events-Of-Interest.csv'; return }
  if ($cmdAll -match $rxArtexNum) { AddEventRow $ev 'PROC-ARTEX-MARKER' 'ConfirmedExecution'; AddFinding 'ConfirmedExecution' 'PROC-ARTEX-MARKER' 'BuiltIn:Security4688' $t "$leaf parent $(Split-Path $parent -Leaf): ARTEX framework marker (name and intent number): $shown" 'Targeted\Events-Of-Interest.csv'; return }
  if ($cmdAll -match $rxMarkerCmd) { AddEventRow $ev 'PROC-NEMESIIS-MARKER' 'ConfirmedExecution'; AddFinding 'ConfirmedExecution' 'PROC-NEMESIIS-MARKER' 'BuiltIn:Security4688' $t "$leaf : $shown" 'Targeted\Events-Of-Interest.csv'; return }
  if ($cmdAll -match $rxArtexName) { AddEventRow $ev 'PROC-ARTEX-NAME' 'Strong'; AddFinding 'Strong' 'PROC-ARTEX-NAME' 'BuiltIn:Security4688' $t "$leaf parent $(Split-Path $parent -Leaf): the ARTEX framework name is in the command line: $shown" 'Targeted\Events-Of-Interest.csv'; return }
@@ -896,6 +976,7 @@ function Classify4688($ev, [string]$sourceRule) {
    AddEventRow $ev $rule $tier; AddFinding $tier $rule 'BuiltIn:Security4688' $t "w3wp started vbc.exe (ASP.NET VB compilation)" 'Targeted\Events-Of-Interest.csv'; return
   }
   if ($leaf -match '^(csc|cvtres|conhost)\.exe$') { AddEventRow $ev 'PROC-W3WP-COMPILE-OR-CONSOLE' 'Info'; return }
+  if (Get-WormLoaderTier $proc) { AddEventRow $ev 'PROC-W3WP-WORM-LOADER' 'Strong'; AddFinding 'Strong' 'PROC-W3WP-WORM-LOADER' 'BuiltIn:Security4688' $t "w3wp started $proc (NemesIIS Autohunt loader name): $shown" 'Targeted\Events-Of-Interest.csv'; return }
   if ($leaf -match $shellNames) { AddEventRow $ev 'PROC-W3WP-SHELL-OR-DISCOVERY' 'Strong'; AddFinding 'Strong' 'PROC-W3WP-SHELL-OR-DISCOVERY' 'BuiltIn:Security4688' $t "w3wp started $leaf : $shown" 'Targeted\Events-Of-Interest.csv'; return }
   AddEventRow $ev 'PROC-W3WP-CHILD' 'Suspicious'; AddFinding 'Suspicious' 'PROC-W3WP-CHILD' 'BuiltIn:Security4688' $t "w3wp started $leaf" 'Targeted\Events-Of-Interest.csv'; return
  }
@@ -910,7 +991,10 @@ if (ChannelPresent 'Security') {
  foreach ($ev in $q.Events) {
   switch ($ev.Id) {
    1102 { AddEventRow $ev 'LOG-CLEARED' 'Suspicious'; AddFinding 'Suspicious' 'LOG-CLEARED' 'BuiltIn:Security1102' $ev.TimeCreated 'Security log cleared' 'Targeted\Events-Of-Interest.csv' }
-   4698 { $d = Get-EventData $ev; if ([string]$d['TaskName'] -match '(?i)\\MicrosoftEdgeUpdateTask[0-9a-f]{4}$') { AddEventRow $ev 'PERSIST-TASK-HUNTRESS-NAME' 'Strong'; AddFinding 'Strong' 'PERSIST-TASK-HUNTRESS-NAME' 'BuiltIn:Security4698' $ev.TimeCreated $d['TaskName'] 'Targeted\Events-Of-Interest.csv' } else { AddEventRow $ev 'PERSIST-TASK-CREATED' 'Info' } }
+   4698 { $d = Get-EventData $ev; $tn = [string]$d['TaskName']; $tLeaf = ($tn -split '\\')[-1]
+    if ($tLeaf -match $rxWormTaskName -or ([string]$d['TaskContent']) -match $rxWormIndicator) { AddEventRow $ev 'PERSIST-TASK-WORM' 'Strong'; AddFinding 'Strong' 'PERSIST-TASK-WORM' 'BuiltIn:Security4698' $ev.TimeCreated "Scheduled task created: $tn (NemesIIS Autohunt task name or indicator)" 'Targeted\Events-Of-Interest.csv' }
+    elseif ($tn -match '(?i)\\MicrosoftEdgeUpdateTask[0-9a-f]{4}$') { AddEventRow $ev 'PERSIST-TASK-HUNTRESS-NAME' 'Strong'; AddFinding 'Strong' 'PERSIST-TASK-HUNTRESS-NAME' 'BuiltIn:Security4698' $ev.TimeCreated $d['TaskName'] 'Targeted\Events-Of-Interest.csv' } else { AddEventRow $ev 'PERSIST-TASK-CREATED' 'Info' } }
+   4720 { $d = Get-EventData $ev; if ([string]$d['TargetUserName'] -eq $wormAccountName) { AddEventRow $ev 'ACCOUNT-WORM-CREATED' 'Strong'; AddFinding 'Strong' 'ACCOUNT-WORM-CREATED' 'BuiltIn:Security4720' $ev.TimeCreated "Account $($d['TargetDomainName'])\$($d['TargetUserName']) created by $($d['SubjectDomainName'])\$($d['SubjectUserName']) (NemesIIS Autohunt account name, ESET)" 'Targeted\Events-Of-Interest.csv' } else { AddEventRow $ev 'SEC-4720' 'Info' } }
    default { AddEventRow $ev "SEC-$($ev.Id)" 'Info' }
   }
  }
@@ -1007,6 +1091,7 @@ if (ChannelPresent 'PowerShell') {
  foreach ($pr in $psRows) {
   $ev = $pr.Ev; $d = $pr.D; $sb = [string]$d['ScriptBlockText']
   if ($sb -match $rxSelfScript -or ($d['ScriptBlockId'] -and $psSelfIds.Contains([string]$d['ScriptBlockId']))) { continue }
+  if ($sb -match $rxWormIndicator) { AddEventRow $ev 'PS-SCRIPTBLOCK-WORM-INDICATOR' 'Strong'; AddFinding 'Strong' 'PS-SCRIPTBLOCK-WORM-INDICATOR' 'BuiltIn:PowerShell4104' $ev.TimeCreated "NemesIIS Autohunt worm indicator '$([regex]::Match($sb, $rxWormIndicator).Value)': $(Collapse $sb 300)" 'Targeted\Events-Of-Interest.csv'; continue }
   if ($sb -match $rxPsSusp) {
    $psTerm = [regex]::Match($sb, $rxPsSusp).Value
    if ($d['ScriptBlockId'] -and $psWacIds.Contains([string]$d['ScriptBlockId']) -and $sb -notmatch $rxPsHard) { AddEventRow $ev 'PS-SCRIPTBLOCK-KNOWN' 'Info'; continue }
@@ -1014,6 +1099,13 @@ if (ChannelPresent 'PowerShell') {
   } elseif ($sb -match $rxPsReview) { AddEventRow $ev 'PS-SCRIPTBLOCK-DOWNLOAD-REVIEW' 'Info' }
  }
 } else { Note 'PowerShell' 'PowerShell Operational channel unavailable' }
+# Defender detection names that are Strong. v2.1: Convagent.DA!MTB and .DB!MTB are the worm loader (Microsoft, Dec 15 2026);
+# Worm:Win32/IISNemes.A was already covered by IISNemes.
+$rxDefenderRelevant = '(?i)IISNemes|Convagent\.D[AB]\b|WebShell|Backdoor|CoinMiner|XMRig|GodPotato|HackTool|Exploit:'
+function Get-ExclusionChangeItem([string]$msg) {
+ # v2.1: the excluded items named in a Defender 5007 message (...\Windows Defender\Exclusions\<Paths|Processes|Extensions>\<item> = 0x0).
+ return @([regex]::Matches($msg, '(?i)\\Windows Defender\\Exclusions\\(?:Paths|Processes|Extensions)\\([^\r\n]+?)\s*=\s*0x') | ForEach-Object { $_.Groups[1].Value.Trim() })
+}
 function Test-DefenderLogFileOnly([string]$pathText) {
  # True when every resource of a Defender detection (Path field, resources separated by ';', each prefixed like 'file:_') ends in .log.
  $items = @(($pathText -split ';') | ForEach-Object { ($_ -replace '^\s*[a-z]+:_', '').Trim() } | Where-Object { $_ })
@@ -1027,12 +1119,13 @@ if (ChannelPresent 'Defender') {
   $m = ''; try { $m = [string]$ev.Message } catch {}
   $rule = "DEF-$($ev.Id)"; $tier = 'Info'
   if ($ev.Id -in @(1006, 1015, 1116, 1117)) {
-   if ($m -match '(?i)IISNemes|WebShell|Backdoor|CoinMiner|XMRig|GodPotato|HackTool|Exploit:') { $tier = 'Strong'; $rule = 'DEFENDER-DETECTION-RELEVANT' } else { $tier = 'Suspicious'; $rule = 'DEFENDER-DETECTION' }
+   if ($m -match $rxDefenderRelevant) { $tier = 'Strong'; $rule = 'DEFENDER-DETECTION-RELEVANT' } else { $tier = 'Suspicious'; $rule = 'DEFENDER-DETECTION' }
    # v1.17: a detection whose every resource is a .log file is Suspicious, not Strong (JFSERVER, Dec 2026: exploit strings in Apache
    # access.log and error.log, read through a shadow copy by a backup tool). A log quoting a request is not a payload on disk.
    $dp = [string](Get-EventData $ev)['Path']; if (!$dp -and $m -match '(?im)^\s*Path:\s*(.+)$') { $dp = $Matches[1] }
    if ($tier -eq 'Strong' -and (Test-DefenderLogFileOnly $dp)) { $tier = 'Suspicious'; $rule = 'DEFENDER-DETECTION-LOG-FILE' }
   }
+  elseif ($ev.Id -eq 5007 -and $m -match '(?i)\\Windows Defender\\Exclusions\\' -and @(Get-ExclusionChangeItem $m | Where-Object { (Get-WormExclusionTier $_) -eq 'Strong' }).Count) { $tier = 'Strong'; $rule = 'DEFENDER-EXCLUSION-WORM' }
   elseif ($ev.Id -eq 5007 -and $m -match '(?i)\\Windows Defender\\Exclusions\\') { if ($m -match '(?i)netsvc') { $tier = 'Strong'; $rule = 'DEFENDER-EXCLUSION-NETSVC' } else { $tier = 'Suspicious'; $rule = 'DEFENDER-EXCLUSION-CHANGED' } }
   elseif ($ev.Id -in @(5001, 5010, 5012)) { $tier = 'Suspicious'; $rule = 'DEFENDER-PROTECTION-DISABLED' }
   AddEventRow $ev $rule $tier
@@ -1062,7 +1155,7 @@ if ($crashTimes.Count) {
 
 # ===================================================================================
 Step 'IOC feed (embedded or supplied) and validation'
-$ioc = [ordered]@{ Source = 'Embedded'; FileName = $ScriptName; SHA256 = ''; FeedVersion = '1.7 (unchanged in scripts v1.14 to v2.0; Huntress blog and support advisory and the Microsoft blog of 2026-12-11 reviewed 2026-12-11: no new hash, IP or domain indicators)'; RowsLoaded = 0; RowsRejected = 0; Status = 'Unknown'; RejectedRows = @() }
+$ioc = [ordered]@{ Source = 'Embedded'; FileName = $ScriptName; SHA256 = ''; FeedVersion = '1.8 (scripts v2.1 to v2.1; feed v1.7 plus the NemesIIS Autohunt worm indicators of the Microsoft blog December 15, 2026 update)'; RowsLoaded = 0; RowsRejected = 0; Status = 'Unknown'; RejectedRows = @() }
 $iocText = $EmbeddedIocCsv
 if ($IocCsvPath) {
  if (Test-Path -LiteralPath $IocCsvPath) { $iocText = [IO.File]::ReadAllText($IocCsvPath); $ioc.Source = 'File'; $ioc.FileName = $IocCsvPath }
@@ -1072,7 +1165,7 @@ $iocRows = @()
 if ($iocText) {
  $norm = ($iocText -replace "`r`n", "`n").Trim()
  $sha = [Security.Cryptography.SHA256]::Create(); try { $ioc.SHA256 = (($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($norm)) | ForEach-Object { $_.ToString('x2') }) -join '') } finally { $sha.Dispose() }
- if ($ioc.Source -eq 'Embedded') { $ioc.IntegrityCheck = if ($ioc.SHA256 -eq $ExpectedEmbeddedIocSha256) { 'Pass' } else { 'FAIL - embedded feed differs from the released v1.7 feed (ioc/NemesIIS-IOCs.csv)' }; if ($ioc.IntegrityCheck -ne 'Pass') { Note 'IOCFeed' $ioc.IntegrityCheck } }
+ if ($ioc.Source -eq 'Embedded') { $ioc.IntegrityCheck = if ($ioc.SHA256 -eq $ExpectedEmbeddedIocSha256) { 'Pass' } else { 'FAIL - embedded feed differs from the released v1.8 feed (ioc/NemesIIS-IOCs.csv)' }; if ($ioc.IntegrityCheck -ne 'Pass') { Note 'IOCFeed' $ioc.IntegrityCheck } }
  $raw = @(($norm -split "`n") | Where-Object { $_.Trim() } | ConvertFrom-Csv)
  foreach ($r in $raw) {
   $t = ([string]$r.Type).Trim().ToLowerInvariant(); $v = ([string]$r.Value).Trim(); $ok = $false
@@ -1276,6 +1369,7 @@ foreach ($sr in $scanRoots) {
    $artexShell = $f.Name -match '(?i)^sh\.aspx$'   # v1.16: ARTEX web shell name (Microsoft, Server C)
    $badName = $f.Name -match $rxBadName -or $artexShell -or ($sr.Kind -eq 'Staging' -and $f.FullName -match '(?i)\\Windows\\Temp\\(svchost\.exe|KB\d+\.tmp)$')
    $inStaging = $f.FullName -match '(?i)EdgeComponentStaging|\\ProgramData\\netsvc\\'
+   $wormLoader = [bool](Get-WormLoaderTier $f.FullName)   # v2.1
    if ($sr.Kind -eq 'AspNetTemp' -and !$badName -and $f.Name -match '(?i)\.compiled$') {
     $compiled.Seen++
     if (!$recent -or $f.Length -gt 1MB) { continue }
@@ -1287,8 +1381,8 @@ foreach ($sr in $scanRoots) {
     AddFinding $cr.Tier $cr.Rule 'BuiltIn:Filesystem' $f.LastWriteTimeUtc "ASP.NET build record $($f.FullName) for virtual path $(Collapse ([regex]::Replace($cr.Path, '[^\x20-\x7E]', { param($m) '<U+{0:X4}>' -f [int][char]$m.Value })) 300)" 'Targeted\Files-Of-Interest.csv'
     continue
    }
-   if ($sr.Kind -eq 'AspNetTemp' -and !$badName -and $f.Name -notmatch '(?i)(\.vb|\.cs|\.cmdline|^App_Web_.*\.dll)$') { continue }
-   if (!$badName -and !$inStaging -and !($recent -and $f.Name -match $rxWebExt)) { continue }
+   if ($sr.Kind -eq 'AspNetTemp' -and !$badName -and !$wormLoader -and $f.Name -notmatch '(?i)(\.vb|\.cs|\.cmdline|^App_Web_.*\.dll)$') { continue }
+   if (!$badName -and !$inStaging -and !$wormLoader -and !($recent -and $f.Name -match $rxWebExt)) { continue }
    $hash = ''; $iocMatch = $false
    if ($iocHashes.Count -and $f.Length -le 100MB) { try { $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant(); $iocMatch = $iocHashes.Contains($hash) } catch {} }
    $rule = 'FILE-RECENT-WEB-CONTENT'; $tier = 'Info'
@@ -1301,6 +1395,7 @@ foreach ($sr in $scanRoots) {
      elseif ($f.Name -match '(?i)\.vb$') { $rule = 'FILE-ASPNET-VB-SOURCE'; $tier = 'Suspicious' }
     } catch {}
    }
+   if ($wormLoader -and $tier -ne 'Strong') { $rule = 'FILE-WORM-LOADER-NAME'; $tier = 'Suspicious' }
    if ($badName -or $inStaging) { $rule = 'FILE-HUNTRESS-NAME-OR-PATH'; $tier = 'Strong' }
    if ($artexShell) { $rule = 'FILE-ARTEX-WEBSHELL-NAME'; $tier = 'Strong' }
    if ($iocMatch) { $rule = 'FILE-IOC-SHA256'; $tier = 'Strong' }
@@ -1322,6 +1417,13 @@ try {
  foreach ($t in @(Get-ScheduledTask -ErrorAction Stop)) {
   $acts = (@($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)".Trim() }) -join ' | ')
   $nameHit = $t.TaskName -match '(?i)^MicrosoftEdgeUpdateTask[0-9a-f]{4}$'
+  # v2.1: NemesIIS Autohunt task names, or an action naming a worm indicator or loader file. Never matched by known tasks.
+  $wormTask = ($t.TaskName -match $rxWormTaskName) -or ($acts -match $rxWormIndicator) -or @($t.Actions | Where-Object { Get-WormLoaderTier ([string]$_.Execute) }).Count -gt 0
+  if ($wormTask) {
+   $taskRows.Add([pscustomobject]@{ TaskPath = $t.TaskPath; TaskName = $t.TaskName; State = [string]$t.State; Actions = $acts; Author = $t.Author; Tier = 'Strong'; Known = '' })
+   AddFinding 'Strong' 'PERSIST-TASK-WORM' 'BuiltIn:ScheduledTasks' $null "$($t.TaskPath)$($t.TaskName) (NemesIIS Autohunt task name, indicator or loader): $acts" 'Targeted\Scheduled-Tasks-Review.csv'
+   continue
+  }
   $actHit = $acts -match '(?i)\\Windows\\Temp\\|\\AppData\\Local\\Temp\\|EdgeComponentStaging|ProgramData\\netsvc|pythonw|_svc\.cmd|-enc(odedcommand)?\s|netsvc\.exe|netsrv\.exe'
   if ($nameHit -or $actHit) {
    $known = @($knownTasks | Where-Object { $t.TaskPath -eq $_.TaskPath -and $t.TaskName -eq $_.TaskName -and @($t.Actions).Count -eq 1 -and $acts -match $_.Action -and (!$_.Decoded -or (Get-DecodedCommand $acts) -ceq $_.Decoded) })
@@ -1339,6 +1441,7 @@ try {
  $defender.ExclusionPath = @($pref.ExclusionPath | Where-Object { $_ }); $defender.ExclusionProcess = @($pref.ExclusionProcess | Where-Object { $_ }); $defender.ExclusionExtension = @($pref.ExclusionExtension | Where-Object { $_ })
  if ($st) { $defender.RealTimeProtectionEnabled = [string]$st.RealTimeProtectionEnabled; $defender.AntivirusSignatureVersion = $st.AntivirusSignatureVersion; $defender.AMRunningMode = [string]$st.AMRunningMode }
  $defender.Status = 'Collected'
+ foreach ($x in @($defender.ExclusionPath + $defender.ExclusionProcess)) { $wt = Get-WormExclusionTier ([string]$x); if ($wt) { AddFinding $wt 'DEFENDER-EXCLUSION-WORM' 'BuiltIn:Defender' $null "$x (NemesIIS Autohunt loader name or indicator)" 'NemesIIS JSON: Defender' } }
  foreach ($x in @($defender.ExclusionPath + $defender.ExclusionProcess)) { if ([string]$x -match '(?i)netsvc|EdgeComponentStaging') { AddFinding 'Strong' 'DEFENDER-EXCLUSION-HUNTRESS-PATH' 'BuiltIn:Defender' $null $x 'NemesIIS JSON: Defender' } }
  # v1.14 (Microsoft, Dec 11 2026): find and remove exclusions for the ASP.NET compilation folders (both frameworks and any custom tempDirectory).
  foreach ($x in @($defender.ExclusionPath)) {
@@ -1352,6 +1455,42 @@ $netRows = [System.Collections.Generic.List[object]]::new()
 try { foreach ($c in @(Get-NetTCPConnection -ErrorAction Stop | Where-Object { $_.RemoteAddress -in $iocIps })) { $netRows.Add([pscustomobject]@{ Kind = 'TCPConnection'; Indicator = $c.RemoteAddress; Detail = "$($c.LocalAddress):$($c.LocalPort) -> $($c.RemoteAddress):$($c.RemotePort) $($c.State) PID $($c.OwningProcess)" }); AddFinding 'Strong' 'NET-IOC-CONNECTION' "IocFeed:ip ($($ioc.Source))" $nowUtc "Live connection to $($c.RemoteAddress):$($c.RemotePort) PID $($c.OwningProcess)" 'Targeted\Network-IOC-Check.csv' } ; $status.NetConnections = 'Checked (point in time)' } catch { $status.NetConnections = 'Failed' }
 try { foreach ($d in @(Get-DnsClientCache -ErrorAction Stop)) { foreach ($dom in $iocDomains) { if ([string]$d.Entry -like "*$dom") { $netRows.Add([pscustomobject]@{ Kind = 'DnsCache'; Indicator = $dom; Detail = "$($d.Entry) -> $($d.Data)" }); AddFinding 'Strong' 'NET-IOC-DNS-CACHE' "IocFeed:domain ($($ioc.Source))" $nowUtc "DNS cache holds $($d.Entry)" 'Targeted\Network-IOC-Check.csv' } } }; $status.DnsCache = 'Checked (point in time)' } catch { $status.DnsCache = 'Failed' }
 foreach ($h in $iisHits) { if ($h.ClientIP -in $iocIps) { AddFinding 'Suspicious' 'NET-IOC-IIS-CLIENT' "IocFeed:ip ($($ioc.Source))" (ParseUtc $h.TimeUtc) "IOC address $($h.ClientIP) sent an exploit request" 'Targeted\IIS-Exploit-Requests.csv' } }
+# v2.1: NemesIIS Autohunt worm checks (Microsoft Security Blog Dec 11 2026, December 15 update; ESET Dec 14 2026 for the account).
+$worm = [ordered]@{ Account = 'Unknown'; LiveLoaderProcesses = @(); IpdenyInDnsCache = 'Unknown'; OutboundScanMinAddresses = $OutboundScanMinAddresses; OutboundWeb = @() }
+try {
+ # Win32_UserAccount, local accounts only (on a domain controller these are the domain's accounts). Read-only.
+ $wa = @(Get-CimInstance Win32_UserAccount -Filter "LocalAccount=True AND Name='$wormAccountName'" -ErrorAction Stop)
+ if ($wa.Count) { $worm.Account = 'Found'; foreach ($a in $wa) { AddFinding 'Strong' 'ACCOUNT-WORM-NMSADM' 'BuiltIn:Accounts' $null "Account $($a.Caption) exists (disabled: $($a.Disabled)); NemesIIS Autohunt creates a hidden administrator with this name (ESET)" 'NemesIIS JSON: Worm' } } else { $worm.Account = 'NotFound' }
+} catch { $worm.Account = 'CheckFailed'; Note 'Worm' "Account check: $($_.Exception.Message)" }
+try {
+ $procs = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+ $procName = @{}; foreach ($pp in $procs) { $procName[[string]$pp.ProcessId] = [string]$pp.Name }
+ foreach ($pp in $procs) {
+  $cl = [string]$pp.CommandLine; $exe = [string]$pp.ExecutablePath
+  if ($rxSelfPath -and $cl -match $rxSelfPath) { continue }
+  $parentName = [string]$procName[[string]$pp.ParentProcessId]
+  $tier = ''; $rule = ''
+  if ($cl -match $rxWormIndicator) { $tier = 'Strong'; $rule = 'PROC-LIVE-WORM-INDICATOR' }
+  elseif (Get-WormLoaderTier $(if ($exe) { $exe } else { [string]$pp.Name })) { $tier = if ($parentName -match '(?i)^w3wp\.exe$') { 'Strong' } else { 'Suspicious' }; $rule = 'PROC-LIVE-WORM-LOADER' }
+  if (!$tier) { continue }
+  $worm.LiveLoaderProcesses += "PID $($pp.ProcessId) $(if ($exe) { $exe } else { $pp.Name }) parent $($pp.ParentProcessId) $parentName"
+  AddFinding $tier $rule 'BuiltIn:Processes' $nowUtc "Running: PID $($pp.ProcessId) $(if ($exe) { $exe } else { $pp.Name }) parent $parentName ($($pp.ParentProcessId)): $(Collapse $cl 300)" 'NemesIIS JSON: Worm'
+ }
+ $status.Processes = 'Checked (point in time)'
+} catch { $status.Processes = 'Failed'; Note 'Worm' "Process check: $($_.Exception.Message)" }
+try {
+ $worm.IpdenyInDnsCache = 'No'
+ foreach ($d in @(Get-DnsClientCache -ErrorAction Stop)) { if ([string]$d.Entry -match '(?i)(^|\.)ipdeny\.com$') { $worm.IpdenyInDnsCache = 'Yes'; $netRows.Add([pscustomobject]@{ Kind = 'DnsCache'; Indicator = 'ipdeny.com'; Detail = "$($d.Entry) -> $($d.Data)" }); AddFinding 'Suspicious' 'NET-WORM-IPDENY-LOOKUP' 'BuiltIn:DnsCache' $nowUtc "DNS cache holds $($d.Entry): the worm downloads country address lists from IPdeny before scanning (legitimate service; check which program used it)" 'Targeted\Network-IOC-Check.csv'; break } }
+} catch { $worm.IpdenyInDnsCache = 'CheckFailed' }
+try {
+ $fan = @(Get-OutboundWebFanout @(Get-NetTCPConnection -ErrorAction Stop) $OutboundScanMinAddresses)
+ foreach ($r in @($fan | Select-Object -First 5)) {
+  $pn = ''; try { $pn = (Get-Process -Id $r.Pid -ErrorAction Stop).Path; if (!$pn) { $pn = (Get-Process -Id $r.Pid -ErrorAction Stop).ProcessName } } catch { $pn = '(process ended)' }
+  $worm.OutboundWeb += "PID $($r.Pid) $pn : $($r.Addresses) public addresses on ports 80/443"
+  if ($r.Scanning) { AddFinding 'Suspicious' 'NET-OUTBOUND-WEB-FANOUT' 'BuiltIn:TCP' $nowUtc "PID $($r.Pid) $pn holds connections to $($r.Addresses) public addresses on ports 80/443 (threshold $OutboundScanMinAddresses); the worm scans whole address blocks on these ports" 'NemesIIS JSON: Worm' }
+ }
+} catch { Note 'Worm' "Outbound connection check: $($_.Exception.Message)" }
+$status.Worm = "Account $($worm.Account); ipdeny in DNS cache $($worm.IpdenyInDnsCache); live loader processes $(@($worm.LiveLoaderProcesses).Count); outbound web fan-out checked (point in time)"
 
 # ===================================================================================
 Step 'Classification (explicit rules)'
@@ -1542,7 +1681,7 @@ $countsBySource = [ordered]@{ BuiltIn = @($findings | Where-Object { $_.Source -
 $hitStatusText = (@($hitStats['Status'].GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key) x$($_.Value)" }) -join ', ')
 $hitFolderText = (@($hitStats['Folder'].GetEnumerator() | Sort-Object Name | ForEach-Object { $fid = ($_.Name -replace '^W3SVC', ''); $sn = @($sites | Where-Object { [string]$_.Id -eq $fid } | ForEach-Object { $_.Name }) -join '/'; "$($_.Name)$(if ($sn) { " ($sn)" }) x$($_.Value)" }) -join ', ')
 $report = [ordered]@{
- Schema = 'NemesIIS-Assessment-v2.0'; ScriptVersion = $ScriptVersion; Script = $ScriptName; ScriptSHA256 = $scriptSha256; ScriptPath = $scriptPath; Computer = $hostName; CollectedUtc = (ToUtcText $nowUtc)
+ Schema = 'NemesIIS-Assessment-v2.1'; ScriptVersion = $ScriptVersion; Script = $ScriptName; ScriptSHA256 = $scriptSha256; ScriptPath = $scriptPath; Computer = $hostName; CollectedUtc = (ToUtcText $nowUtc)
  ReviewWindow = [ordered]@{ StartUtc = (ToUtcText $reviewStart); EndUtc = (ToUtcText $reviewEnd) }
  Classification = $classification; ClassificationReasons = @($reasons)
  FindingCountsByTier = $counts; FindingCountsBySource = $countsBySource; FindingsTotal = $findings.Count; FindingsListedMax = 100
@@ -1561,7 +1700,7 @@ $report = [ordered]@{
  IISGlobalModules = $moduleRows.ToArray(); Exchange = $exchangeCheck; ExchangeTransportAgents = $agentRows.ToArray()
  PowerShellLogCopiedAtStart = $psEarlyOk
  Sites = $sites; ExposedSites = @($exposedSites | ForEach-Object Name); Services = $services; Firewall = $firewall; ListeningTcpPorts = @($listening | ForEach-Object LocalPort | Sort-Object -Unique)
- Patch = $patch; IOCFeed = $ioc; Defender = $defender
+ Patch = $patch; IOCFeed = $ioc; Defender = $defender; Worm = $worm
  OutboundWAN = [ordered]@{ Address = $wan; Note = 'Outbound address only; not proof of inbound exposure or NAT mapping' }; IISSites = $sites; ListeningTCP = $listening
  Folders = [ordered]@{ Targeted = $targetDir; TargetedMB = (DirMB $targetDir); Evidence = $evidence; EvidenceMB = (DirMB $evidenceDir); Transcript = $transcriptPath }
  AlertPlan = @($alertPlan | ForEach-Object Category)
