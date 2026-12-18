@@ -82,6 +82,7 @@ $text = @"
         MaxIisLogFiles        = 400
         MaxIisHits            = 1000
         CrashWindowSeconds    = 60
+        OutboundScanMinAddresses = 100
         MaxEventsPerQuery     = 200000
         IocCsvPath            = ''
     }

@@ -31,3 +31,14 @@ ip,134.255.225.217,Miner payload host (port 8082),Huntress 2026-12-10
 ip,180.71.194.241,Script host (port 4999),Huntress 2026-12-10
 ip,38.242.137.130,Miner payload host (port 7000),Huntress 2026-12-10
 ip,59.96.60.100,Script host (port 6767),Huntress 2026-12-10
+sha256,3915ffe2f8f9bf922b3c2932bc36567d3502eb3d4ea39c6227ebb178715e5647,NemesIIS Autohunt loader (iis.exe / iisadmin.exe.exe),Microsoft 2026-12-15
+sha256,9a58148e4e1c76300bfb963558d0c8a66bee0a7f8a724ec91b6b3b05c0081b83,NemesIIS Autohunt loader,Microsoft 2026-12-15
+sha256,02c28d2dc4913434607a15947b93dc7c6185f7009f190bac8fc648e2d681fd41,NemesIIS Autohunt worm,Microsoft 2026-12-15
+sha256,31ded54b265bfca16fcf092de87066e39c57c492a80ad967b5d4cc21998c7ac3,NemesIIS Autohunt worm,Microsoft 2026-12-15
+domain,i.jiancai008.com,Worm payload host (/sys/iis.exe),Microsoft 2026-12-15
+domain,site.jiancai008.com,Worm reporting (/post.php port 88),Microsoft 2026-12-15
+domain,i.zhzy999.net,Worm payload host (/sys/iis.exe),Microsoft 2026-12-15
+domain,x.trustx.cc,Worm payload host and reporting (/iispost.php),Microsoft 2026-12-15
+domain,i.vietnam852.com,Worm payload host (ports 80 and 88),Microsoft 2026-12-15
+ip,103.169.206.73,Worm payload host (i.jiancai008.com),Microsoft 2026-12-15
+ip,177.104.169.18,Worm reporting (site.jiancai008.com and x.trustx.cc),Microsoft 2026-12-15

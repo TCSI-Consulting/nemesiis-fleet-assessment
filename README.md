@@ -280,6 +280,7 @@ only records at startup. Without command lines, much of the process evidence abo
 | Scheduled tasks | New tasks in the window, tasks named in published indicators, actions from temp folders or with encoded commands. |
 | Defender | Real-time protection state, and exclusions that cover the ASP.NET compilation folders or published indicator paths. |
 | Network | Live TCP connections and the DNS client cache against the IOC feed (point in time). |
+| NemesIIS Autohunt worm (v2.1) | The worm's scheduled tasks (`WinDefUpd`, `WinDefUpdBoot`), loader file names in the folders above and in running processes, its domains and paths in command lines, script blocks and task actions, Defender exclusions naming the loader, its loader detections, the `nmsadm` account, and signs of this server scanning others: `ipdeny.com` in the DNS cache, or one process holding connections to many public addresses on ports 80 and 443 (point in time, threshold `OutboundScanMinAddresses`). |
 
 Items you have checked and approved (a known transport agent, a known scheduled task, a known product's script blocks) go
 in the scan config and are listed with your note instead of as findings. A task whose name matches a published indicator is
@@ -416,6 +417,7 @@ Keep your filled-in config out of any public repository if it names your folders
 | `MaxIisLogFiles` | 400 | IIS log files read |
 | `MaxIisHits` | 1000 | Exploit-shaped requests listed (all are counted) |
 | `CrashWindowSeconds` | 60 | Window for matching a CVE-2026-105519 request to an IIS worker crash |
+| `OutboundScanMinAddresses` | 100 | Public addresses on ports 80/443 one process must hold open at run time to be reported as possible worm scanning |
 | `MaxEventsPerQuery` | 200000 | Events per query; reaching the cap is reported as a gap |
 | `IocCsvPath` | embedded feed | A different IOC feed |
 | `NoReporting` | off | Local files only, whatever adapter the config names |
@@ -518,7 +520,8 @@ production servers:
 ## Sources
 
 - Microsoft Security Response Center: CVE-2026-142748, CVE-2026-105519, CVE-2026-145705
-- Microsoft Security Blog, December 11, 2026
+- Microsoft Security Blog, December 11, 2026, and its December 15, 2026 update on the NemesIIS Autohunt worm
+- ESET research, December 14, 2026 (worm account name, as reported by Security Affairs and The Hacker News)
 - Huntress: [NemesIIS exploitation blog](https://www.huntress.com/blog/nemesiis-exploitation-iis-aspnet) and [published indicators](https://github.com/huntresslabs/threat-intel/blob/main/2026/2026-12/20261210_IoC_NemesIIS.csv) (IOC feed source)
 - Microsoft Learn: Windows event, auditing, IIS and ASP.NET configuration references cited in the code
 

@@ -5,7 +5,7 @@
 $script:CollectorSource = 'src/Invoke-NemesIISAssessment.ps1'
 $script:CollectorParameters = @('ReviewStartUtc', 'ReviewEndUtc', 'MaxReviewDays', 'FocusStartUtc', 'FocusEndUtc', 'FocusPadBeforeMinutes',
     'FocusPadAfterMinutes', 'MaxFocusWindows', 'EvidenceMode', 'MaxFullChannelMB', 'MinFreeSpaceGB', 'MaxIisLogFiles', 'MaxIisHits',
-    'CrashWindowSeconds', 'MaxEventsPerQuery', 'IocCsvPath')
+    'CrashWindowSeconds', 'OutboundScanMinAddresses', 'MaxEventsPerQuery', 'IocCsvPath')
 
 function Test-NemesIISScanConfig {
     # Returns a list of problems with a scan config file; an empty list is a pass.

@@ -3,7 +3,18 @@
 Every indicator in `NemesIIS-IOCs.csv` with its source. The CSV must stay identical (after normalizing
 line endings) to the feed embedded in the collector; CI checks this. Columns: `Type,Value,Context,Verified`.
 
-## Feed v1.7 (current; embedded in collector v1.14 to v1.16)
+## Feed v1.8 (current; embedded in collector v2.1)
+
+Feed v1.7 plus 11 rows (4 sha256, 5 domain, 2 ip): 43 rows in all.
+
+| Source | Date | Rows | Notes |
+|---|---|---|---|
+| Microsoft Security Blog, "Critical ASP.NET and IIS vulnerabilities", section "December 15, 2026, update" (NemesIIS Autohunt worm) | Dec 15, 2026 (reviewed Dec 17) | 4 sha256, 5 domain, 2 ip | https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/ . Microsoft lists the domains defanged; they are stored here plain so the collector can match them. |
+
+Worm file names, task names, paths, the account name and Defender detection names are built-in rules in the collector (v2.1),
+not CSV rows.
+
+## Feed v1.7 (superseded; embedded in collector v1.14 to v2.0)
 
 32 rows: 17 sha256, 11 ip, 4 domain.
 

@@ -32,6 +32,7 @@
         MaxIisLogFiles        = 400
         MaxIisHits            = 1000      # Rows listed; totals always count every request
         CrashWindowSeconds    = 60
+        OutboundScanMinAddresses = 100   # v2.1: public addresses on ports 80/443 one process must hold open to count as scanning
         MaxEventsPerQuery     = 200000
         IocCsvPath            = ''        # '' = the IOC feed embedded in the script
     }
