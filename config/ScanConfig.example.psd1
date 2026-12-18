@@ -19,6 +19,24 @@
     # included). Only add text that appears in your own wrapper scripts.
     SelfScriptMarkers = @()
 
+    # Run mode (v2.2). Assessment reports everything the scan finds. Monitor is for scheduled runs: it raises alerts (and, with
+    # the Monitor reporting settings below, sends email and uploads) only for compromise indicators, lost fixes and attempt
+    # increases that this server's earlier runs have not reported. Every run records what it reported in
+    # NemesIIS-State_<computer>.json in OutputRoot. In Monitor mode, EvidenceMode Auto copies full evidence only for a new
+    # compromise alert. The mode is taken from -Mode, else from Mode here. For an RMM that cannot pass parameters (Syncro),
+    # build one copy per mode: tools\Build-Release.ps1 -ConfigPath <file> -Mode Monitor.
+    Mode = 'Assessment'
+
+
+    # Settings laid over the ones in this file for one mode only: Parameters, Alerts and Reporting tables, same keys as below.
+    Modes = @{
+        Monitor = @{
+            Reporting = @{
+                Syncro = @{ EmailMode = 'AlertsOnly'; UploadMode = 'AlertsOnly' }
+            }
+        }
+    }
+
     # Defaults for the script parameters. A value given on the command line wins. Leave a line out to use the built-in default.
     Parameters = @{
         ReviewStartUtc        = ''        # Start of the review window ('' = 2026-12-08T00:00:00Z, capped at MaxReviewDays)
@@ -56,7 +74,7 @@
             NotifyEmail            = ''                  # digest recipient; '' = no email
             EmailMode              = 'Applicable'        # Applicable, All, AlertsOnly or None
             EmailSubjectPrefix     = 'NemesIIS'
-            UploadMode             = 'Applicable'        # Applicable, All or None (verified ZIP of the Targeted folder)
+            UploadMode             = 'Applicable'        # Applicable, All, AlertsOnly or None (JSON and verified ZIP of the Targeted folder)
             MaxUploadMB            = 50                  # larger packages are rebuilt without EVTX; still too large = not uploaded
             AutoCloseExposureAlert = $false              # close 'fix not active' when both fixes are verified active
         }

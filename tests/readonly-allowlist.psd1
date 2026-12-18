@@ -21,6 +21,8 @@
         DestinationVariables = @{
             'root' = '*'; 'targetDir' = '*'; 'evidenceDir' = '*'; 'reportPath' = '*'; 'transcriptPath' = '*'; 'zipPath' = '*'
             'evtxDir' = '*'; 'iisOut' = '*'; 'evtxOut' = '*'; 'psEarlyCopy' = '*'
+            # v2.2: NemesIIS-State_<computer>.json in the output folder (what earlier runs reported).
+            'statePath' = '*'
             'dest' = 'TopLevel'
             'p' = 'WriteCsv'
         }

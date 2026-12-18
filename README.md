@@ -395,6 +395,7 @@ The scan config is a data-only PowerShell data file (`.psd1`). `config\ScanConfi
 | `SelfPathPrefixes` | Folders your own tooling runs from (for example your RMM's script folder). Command lines under them are never flagged. Keep it short. |
 | `SelfScriptMarkers` | Text that marks your own wrapper scripts in PowerShell logs. The collector's own marker is always included. |
 | `Parameters` | Defaults for the script parameters. A value given on the command line wins. |
+| `Mode`, `Modes` | Run mode (`Assessment` or `Monitor`) and settings laid over the others for one mode. See [Scheduled monitoring](#scheduled-monitoring). |
 | `Alerts` | Alert names, and whether exploit attempts alone raise an alert. The collector decides when an alert is due; the adapter decides where it goes. |
 | `Reporting` | `Adapter` (`None` or an adapter name) and that adapter's settings. |
 | `KnownTransportAgents`, `KnownScheduledTasks`, `KnownScriptBlocks` | Items you have checked and approved. The template has commented-out examples (Windows Admin Center, Windows Server Essentials); turn one on only after confirming it on your own servers. |
@@ -422,6 +423,7 @@ Keep your filled-in config out of any public repository if it names your folders
 | `IocCsvPath` | embedded feed | A different IOC feed |
 | `NoReporting` | off | Local files only, whatever adapter the config names |
 | `ConfigPath` | embedded config | Use this `.psd1` instead of the config built into the script |
+| `Mode` | from the config (`Assessment`) | `Assessment` reports everything; `Monitor` alerts only on what earlier runs did not report |
 
 Times are UTC everywhere: parameters, report fields and file names.
 
@@ -444,6 +446,25 @@ Tips for a fleet:
   rewrite the script before running it, so the hash in the report can differ from the build; compare the build's hash with
   the copy you pasted into the RMM instead.
 - Collect the JSON reports in one place (your adapter can upload them) and sort by `Classification`.
+
+### Scheduled monitoring
+
+A one-off assessment should report everything. A daily scheduled run should not: the review window reaches back weeks, so
+yesterday's findings would alert again every day. Run scheduled jobs with `-Mode Monitor`:
+
+- An alert is raised only for something this server's earlier runs did not report: a new strong or confirmed indicator, a
+  fix that was active and is not any more, or (with `RaiseAttemptsAlert`) more exploit attempts before the fix. Exploit
+  attempts alone never alert, in either mode.
+- `EvidenceMode Auto` copies the full evidence only for a new compromise alert, so daily runs do not fill the disk.
+- `Modes.Monitor` in the config holds settings for Monitor runs only; the example sends email and uploads only when an alert
+  is raised.
+- Every run, in either mode, records what it reported in `NemesIIS-State_<computer>.json` in the output folder. Run one
+  Assessment first, review it, then schedule Monitor: items you have already looked at stay quiet. Delete the file to start
+  over.
+- If your RMM can pass parameters, add `-Mode Monitor` to the scheduled job. If it cannot, build a second copy with
+  `tools\Build-Release.ps1 -ConfigPath <config> -Mode Monitor` (written to `dist\<config name>-Monitor\`) and keep it as
+  its own RMM script. Do not use RMM script variables that are added as the script's first line (Syncro does this): the
+  script starts with a param block, which must come first.
 
 ## Reporting adapters
 

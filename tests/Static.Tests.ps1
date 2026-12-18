@@ -159,7 +159,7 @@ Describe '6b. Build: detection + scan config + reporting adapters (v2.0)' {
         @($c.KnownScheduledTasks).Count + @($c.KnownTransportAgents).Count + @($c.KnownScriptBlocks).Count | Should -Be 0
     }
     It 'Parameters accepted by the build match the collector param block' {
-        $params = @($script:Collector.Ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath } | Where-Object { $_ -notin @('NoReporting', 'ConfigPath') })
+        $params = @($script:Collector.Ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath } | Where-Object { $_ -notin @('NoReporting', 'ConfigPath', 'Mode') })
         ($params | Sort-Object) -join ',' | Should -Be ((@($script:CollectorParameters) | Sort-Object) -join ',')
     }
     It 'a scan config with a bad output folder, adapter or parameter is refused' {

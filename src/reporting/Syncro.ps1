@@ -9,12 +9,16 @@
 #   RMM alerts     one per entry of the collector's alert plan (names from ScanConfig Alerts). Syncro de-duplicates alerts per
 #                  asset and category. Compromise alerts are never closed by this adapter; the 'fix not active' alert is closed
 #                  only with AutoCloseExposureAlert = $true and both fixes verified active.
-#   Upload         JSON report always; verified ZIP of the Targeted folder for applicable servers (UploadMode, MaxUploadMB).
+#   Upload         JSON report and, for applicable servers, a verified ZIP of the Targeted folder (UploadMode, MaxUploadMB).
+#                  UploadMode AlertsOnly (v2.2, for scheduled Monitor runs) uploads both only when an alert is raised.
 #   Email          the collector's digest to NotifyEmail for applicable servers (EmailMode). Syncro Send-Email carries no
 #                  attachments; the evidence package is the ZIP attached to the asset.
-# Settings (ScanConfig Reporting.Syncro): ActivityName, AssetFieldName, NotifyEmail, EmailMode (Applicable, All, AlertsOnly, None),
-# EmailSubjectPrefix, UploadMode (Applicable, All, None), MaxUploadMB, AutoCloseExposureAlert.
-# Do not define Syncro script variables for the collector: change the scan config and rebuild instead.
+# Settings (ScanConfig Reporting.Syncro, and Modes.<mode>.Reporting.Syncro for one run mode): ActivityName, AssetFieldName,
+# NotifyEmail, EmailMode (Applicable, All, AlertsOnly, None), EmailSubjectPrefix, UploadMode (Applicable, All, AlertsOnly, None),
+# MaxUploadMB, AutoCloseExposureAlert.
+# Do not define Syncro script variables for the collector: Syncro adds them as the script's first line, which breaks the param
+# block (seen Dec 18 2026). Change the scan config and rebuild instead; for Monitor runs build a second copy with
+# tools/Build-Release.ps1 -Mode Monitor and keep it as its own Syncro script.
 
 function Start-SyncroReporting($Context) {
  if (!$env:SyncroModule) { return }
@@ -42,19 +46,21 @@ function Invoke-SyncroReporting($Context) {
  if (!$syncroLoaded) { return }
  $c.Handled = $true
  # 1. Recent Activity row (every run)
- $activity = "$($c.Classification) | WAN $($c.WanText) | Strong/Confirmed $($c.StrongCount) | Attempts $($c.AttemptTotal) | IIS requests $($c.IisRequestCount)$(if ($c.LastAttemptUtc) { " (last $($c.LastAttemptUtc))" }) | .NET $($c.DotNetStatus) | OOB $($c.OobStatus) | Alerts $(@($c.AlertPlan).Count) | Process auditing $($c.ProcessAuditing) | Advisories $($c.AdvisoryCount) | Targeted failures $($c.TargetedFailures) | v$($c.ScriptVersion)"
+ $activity = "$($c.Classification) | WAN $($c.WanText) | Strong/Confirmed $($c.StrongCount) | Attempts $($c.AttemptTotal) | IIS requests $($c.IisRequestCount)$(if ($c.LastAttemptUtc) { " (last $($c.LastAttemptUtc))" }) | .NET $($c.DotNetStatus) | OOB $($c.OobStatus) | Mode $($c.Mode) | Alerts $(@($c.AlertPlan).Count)$(if (@($c.AlertsHeldBack).Count) { " ($(@($c.AlertsHeldBack).Count) held back as already reported)" }) | Process auditing $($c.ProcessAuditing) | Advisories $($c.AdvisoryCount) | Targeted failures $($c.TargetedFailures) | v$($c.ScriptVersion)"
  try { Log-Activity -Message $activity -EventName "$($activityName): $($c.Classification)"; Write-Output 'Syncro: Recent Activity row added' } catch { Write-Output "Syncro: Log-Activity failed: $($_.Exception.Message)" }
  # 2. Asset custom field (every run; the field must exist in Syncro)
  if ($AssetFieldName) {
-  $fieldValue = "$($c.Classification) | $($c.NowUtc.ToString('yyyy-MM-dd HH:mm', $Inv))Z | WAN $($c.WanText) | Strong $($c.StrongCount) | Attempts $($c.AttemptTotal)$(if ($c.LastAttemptUtc) { " (last $($c.LastAttemptUtc))" }) | .NET $($c.DotNetStatus) | OOB $($c.OobStatus) | v$($c.ScriptVersion)"
+  $fieldValue = "$($c.Classification) | $($c.NowUtc.ToString('yyyy-MM-dd HH:mm', $Inv))Z | WAN $($c.WanText) | Strong $($c.StrongCount) | Attempts $($c.AttemptTotal)$(if ($c.LastAttemptUtc) { " (last $($c.LastAttemptUtc))" }) | .NET $($c.DotNetStatus) | OOB $($c.OobStatus) | v$($c.ScriptVersion) $($c.Mode)"
   try { Set-Asset-Field -Name $AssetFieldName -Value $fieldValue; Write-Output "Syncro: asset field '$AssetFieldName' set" } catch { Write-Output "Syncro: Set-Asset-Field '$AssetFieldName' failed (create the asset custom field in Syncro): $($_.Exception.Message)" }
  }
  # 3. RMM alerts
  foreach ($a in @($c.AlertPlan)) { try { Rmm-Alert -Category $a.Category -Body (Collapse $a.Body 1800); Write-Output "Syncro: RMM alert raised: $($a.Category)" } catch { Write-Output "Syncro: Rmm-Alert '$($a.Category)' failed: $($_.Exception.Message)" } }
  if ($AutoCloseExposureAlert -and $c.Applicable -and !$c.FixNotActive -and $c.FixesVerifiedActive) { try { Close-Rmm-Alert -Category $c.AlertNames.FixNotActive -CloseAlertTicket 'false'; Write-Output "Syncro: closed '$($c.AlertNames.FixNotActive)' if open (fixes verified active)" } catch { Write-Output "Syncro: Close-Rmm-Alert failed: $($_.Exception.Message)" } }
- # 4. Uploads: JSON always; verified ZIP of the Targeted folder when applicable
- try { Upload-File -FilePath $reportPath; Write-Output "Syncro: JSON uploaded: $(Split-Path $reportPath -Leaf)" } catch { Write-Output "Syncro: JSON upload failed: $($_.Exception.Message)" }
- $wantZip = ($UploadMode -eq 'All') -or ($UploadMode -eq 'Applicable' -and $c.Reportable)
+ # 4. Uploads: JSON (every run, or with UploadMode AlertsOnly only when an alert is raised); verified ZIP of the Targeted folder
+ $hasAlert = @($c.AlertPlan).Count -gt 0
+ if ($UploadMode -ne 'AlertsOnly' -or $hasAlert) { try { Upload-File -FilePath $reportPath; Write-Output "Syncro: JSON uploaded: $(Split-Path $reportPath -Leaf)" } catch { Write-Output "Syncro: JSON upload failed: $($_.Exception.Message)" } }
+ else { Write-Output 'Syncro: JSON not uploaded (UploadMode AlertsOnly, no alert); it stays in the output folder' }
+ $wantZip = ($UploadMode -eq 'All') -or ($UploadMode -eq 'Applicable' -and $c.Reportable) -or ($UploadMode -eq 'AlertsOnly' -and $hasAlert)
  if ($wantZip) {
   try {
    $zipResult = New-VerifiedZip $targetDir $zipPath $false

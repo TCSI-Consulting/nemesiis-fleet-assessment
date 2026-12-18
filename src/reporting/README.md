@@ -46,13 +46,14 @@ as a warning; the collector carries on with the full evidence copy.
 | `WanText` | Outbound WAN address, or `unknown` (not proof of inbound exposure). |
 | `Report` | The whole JSON report as a table (same content as the file). |
 | `ReportPath`, `TargetDir`, `ZipPath` | The JSON file, the Targeted folder, and where a Targeted ZIP should go (all inside the output folder). |
-| `AlertPlan` | Alerts that are due: objects with `Category` (an alert name from the scan config) and `Body`. |
+| `AlertPlan` | Alerts that are due: objects with `Category` (an alert name from the scan config), `Kind` (`Compromise`, `FixNotActive` or `Attempts`) and `Body`. In Monitor mode only what earlier runs did not report. |
+| `Mode`, `AlertsHeldBack` | v2.2: the run mode (`Assessment` or `Monitor`) and, in Monitor mode, the alerts held back because earlier runs reported them. |
 | `AlertNames` | `Compromise`, `FixNotActive`, `Attempts`: the alert names from the scan config. |
 | `Reportable` | True when the server is worth reporting on (IIS with ASP.NET, any finding, or Critical/High/Unknown). |
 | `Applicable`, `FixNotActive`, `FixesVerifiedActive` | Exposure state, for closing an earlier 'fix not active' alert. |
 | `StrongCount`, `AttemptTotal`, `IisRequestCount`, `LastAttemptUtc` | Headline counts. |
 | `DotNetStatus`, `OobStatus`, `ProcessAuditing`, `AdvisoryCount`, `TargetedFailures` | Patch, telemetry and collection state. |
-| `Config` | The scan config's `Reporting` table. |
+| `Config` | The scan config's `Reporting` table, with the current mode's `Modes.<mode>.Reporting` settings laid over it. |
 | `Handled`, `Package` | Set by the adapter: `Handled = $true` when it reported; `Package` = the result of `New-VerifiedZip` if it built one. |
 
 Collector functions an adapter may call:

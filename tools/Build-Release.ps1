@@ -9,6 +9,8 @@
 param(
     # Scan config to embed (default: the public template).
     [string]$ConfigPath = '',
+    # v2.2: build the copy for one run mode (sets the scan config's Mode); output goes to dist\<config name>-<mode>\.
+    [ValidateSet('', 'Assessment', 'Monitor')][string]$Mode = '',
     # Allow a build from a branch other than main, or with uncommitted changes (for a test build only; never released).
     [switch]$AllowNonMain
 )
@@ -55,10 +57,11 @@ if ($problems.Count) { Fail ("version strings disagree:`n - " + ($problems -join
 # 3. Join detection, scan config and reporting adapters
 $cfgName = [string](Import-PowerShellDataFile -LiteralPath $ConfigPath)['Name']
 if ($cfgName -notmatch '^[A-Za-z0-9_-]+$') { Fail "scan config Name '$cfgName' must be letters, digits, '-' or '_' (it names the dist folder)" }
-try { $built = Get-NemesIISBuild -RepoRoot $repo -ConfigPath $ConfigPath } catch { Fail $_.Exception.Message }
+try { $built = Get-NemesIISBuild -RepoRoot $repo -ConfigPath $ConfigPath -Mode $Mode } catch { Fail $_.Exception.Message }
 $perr = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($built, [ref]$null, [ref]$perr)
 if (@($perr).Count) { Fail ("the joined script does not parse:`n" + (@($perr | ForEach-Object { "line $($_.Extent.StartLineNumber): $($_.Message)" }) -join "`n")) }
-$outDir = Join-Path (Join-Path $repo 'dist') $cfgName
+$distName = if ($Mode) { "$cfgName-$Mode" } else { $cfgName }
+$outDir = Join-Path (Join-Path $repo 'dist') $distName
 if (!(Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
 $out = Join-Path $outDir $name
 [IO.File]::WriteAllText($out, $built, (New-Object System.Text.UTF8Encoding($false)))
@@ -67,7 +70,7 @@ $h2 = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
 # 4. Hash file (LF, no BOM)
 [IO.File]::WriteAllText((Join-Path $outDir 'SHA256SUMS.txt'), "$h2  $name`n", (New-Object System.Text.UTF8Encoding($false)))
 
-Write-Output "Built $out (scan config $cfgName from $(Split-Path $ConfigPath -Leaf))"
+Write-Output "Built $out (scan config $cfgName from $(Split-Path $ConfigPath -Leaf)$(if ($Mode) { ", mode $Mode" }))"
 Write-Output "SHA-256 $h2"
 Write-Output "Commit  $commit"
-Write-Output "Next (maintainer, after approval): git tag -a collector-v$ver -m '<approval note>' $commit; git push origin collector-v$ver; create the GitHub Release with dist\$cfgName\$name and dist\$cfgName\SHA256SUMS.txt."
+Write-Output "Next (maintainer, after approval): git tag -a collector-v$ver -m '<approval note>' $commit; git push origin collector-v$ver; create the GitHub Release with dist\$distName\$name and dist\$distName\SHA256SUMS.txt."

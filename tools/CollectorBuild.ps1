@@ -26,7 +26,23 @@ function Test-NemesIISScanConfig {
     if ($r -and $r['Syncro']) {
         $s = $r['Syncro']
         if ($s['EmailMode'] -and @('Applicable', 'All', 'AlertsOnly', 'None') -notcontains $s['EmailMode']) { $problems.Add('Reporting.Syncro.EmailMode must be Applicable, All, AlertsOnly or None') }
-        if ($s['UploadMode'] -and @('Applicable', 'All', 'None') -notcontains $s['UploadMode']) { $problems.Add('Reporting.Syncro.UploadMode must be Applicable, All or None') }
+        if ($s['UploadMode'] -and @('Applicable', 'All', 'AlertsOnly', 'None') -notcontains $s['UploadMode']) { $problems.Add('Reporting.Syncro.UploadMode must be Applicable, All, AlertsOnly or None') }
+    }
+    # v2.2: run mode and per-mode settings.
+    if ($c['Mode'] -and @('Assessment', 'Monitor') -notcontains $c['Mode']) { $problems.Add('Mode must be Assessment or Monitor') }
+    $modes = $c['Modes']
+    if ($modes) {
+        foreach ($mk in $modes.Keys) {
+            if (@('Assessment', 'Monitor') -notcontains $mk) { $problems.Add("Modes.$mk is not a mode (Assessment or Monitor)"); continue }
+            $m = $modes[$mk]
+            foreach ($k in @($m.Keys)) { if (@('Parameters', 'Alerts', 'Reporting') -notcontains $k) { $problems.Add("Modes.$mk.$k is not a mode setting (Parameters, Alerts or Reporting)") } }
+            if ($m['Parameters']) { foreach ($k in $m['Parameters'].Keys) { if ($script:CollectorParameters -notcontains $k) { $problems.Add("Modes.$mk.Parameters.$k is not a collector parameter") } } }
+            $ms = if ($m['Reporting']) { $m['Reporting']['Syncro'] } else { $null }
+            if ($ms) {
+                if ($ms['EmailMode'] -and @('Applicable', 'All', 'AlertsOnly', 'None') -notcontains $ms['EmailMode']) { $problems.Add("Modes.$mk.Reporting.Syncro.EmailMode must be Applicable, All, AlertsOnly or None") }
+                if ($ms['UploadMode'] -and @('Applicable', 'All', 'AlertsOnly', 'None') -notcontains $ms['UploadMode']) { $problems.Add("Modes.$mk.Reporting.Syncro.UploadMode must be Applicable, All, AlertsOnly or None") }
+            }
+        }
     }
     foreach ($t in @($c['KnownScheduledTasks'])) { if ($t -and (-not $t['TaskPath'] -or -not $t['TaskName'] -or -not $t['Action'] -or -not $t['Note'])) { $problems.Add('every KnownScheduledTasks entry needs TaskPath, TaskName, Action and Note') } }
     foreach ($t in @($c['KnownTransportAgents'])) { if ($t -and (-not $t['Name'] -or -not $t['PathLike'] -or -not $t['Note'])) { $problems.Add('every KnownTransportAgents entry needs Name, PathLike and Note') } }
@@ -43,7 +59,8 @@ function Get-ReportingAdapterFile([string]$RepoRoot) {
 
 function Get-NemesIISBuild {
     # Returns the text of the joined collector: detection with the scan config and every reporting adapter embedded.
-    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$ConfigPath)
+    # v2.2: -Mode sets the scan config's Mode in the build, for RMMs that cannot pass parameters (one copy per mode).
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$ConfigPath, [ValidateSet('', 'Assessment', 'Monitor')][string]$Mode = '')
     $src = [IO.File]::ReadAllText((Join-Path $RepoRoot $script:CollectorSource))
     $adapters = Get-ReportingAdapterFile $RepoRoot
     $names = @($adapters | ForEach-Object { $_.BaseName })
@@ -53,6 +70,7 @@ function Get-NemesIISBuild {
     $cfgLines = [IO.File]::ReadAllText($ConfigPath).TrimEnd("`n") -split "`n"
     for ($i = 0; $i -lt $cfgLines.Count; $i++) { if ($cfgLines[$i] -match '^@\{\s*$') { $cfgLines[$i] = '$ScanConfig = @{'; break } }
     $cfgText = "# Scan config embedded by tools/Build-Release.ps1 from $(Split-Path $ConfigPath -Leaf)`n" + ($cfgLines -join "`n")
+    if ($Mode) { $cfgText += "`n`$ScanConfig['Mode'] = '$Mode'   # set by tools/Build-Release.ps1 -Mode $Mode" }
 
     $adapterText = (@($adapters | ForEach-Object { "# ---- adapter $($_.Name) ----`n" + [IO.File]::ReadAllText($_.FullName).TrimEnd("`n") }) -join "`n")
 
