@@ -18,7 +18,8 @@ BeforeAll {
         Set-Variable -Scope Script -Name $n -Value (Get-VariableAssignmentValue $p.Ast $n)
     }
     foreach ($fn in @('Get-SystemWebFixedBuild', 'Get-CompiledRecordRule', 'Test-DefenderLogFileOnly', 'Get-RequestRule', 'Get-CompileLanguage',
-            'Get-WormLoaderTier', 'Get-WormExclusionTier', 'Get-ExclusionChangeItem', 'Test-PublicAddress', 'Get-OutboundWebFanout')) {
+            'Get-WormLoaderTier', 'Get-WormExclusionTier', 'Get-ExclusionChangeItem', 'Test-PublicAddress', 'Get-OutboundWebFanout',
+            'Merge-ConfigTable', 'Get-FindingKey')) {
         . ([scriptblock]::Create((Get-FunctionDefinitionText $p.Ast $fn)))
     }
     function U([int]$code) { return [string][char]$code }
@@ -258,5 +259,38 @@ Describe 'NemesIIS Autohunt worm checks (v2.1)' {
         $r.Count | Should -Be 2
         $r[0].Pid | Should -Be 4242; $r[0].Addresses | Should -Be 120; $r[0].Scanning | Should -BeTrue
         $r[1].Pid | Should -Be 777; $r[1].Addresses | Should -Be 30; $r[1].Scanning | Should -BeFalse
+    }
+}
+
+Describe 'Run modes and the reported-indicator state (v2.2)' {
+    It 'Merge-ConfigTable lays mode settings over the general ones, table by table' {
+        $base = @{ Adapter = 'Syncro'; Syncro = @{ EmailMode = 'Applicable'; UploadMode = 'Applicable'; NotifyEmail = 'a@example.com' } }
+        $over = @{ Syncro = @{ EmailMode = 'AlertsOnly'; UploadMode = 'AlertsOnly' } }
+        $m = Merge-ConfigTable $base $over
+        $m.Adapter | Should -Be 'Syncro'
+        $m.Syncro.EmailMode | Should -Be 'AlertsOnly'
+        $m.Syncro.UploadMode | Should -Be 'AlertsOnly'
+        $m.Syncro.NotifyEmail | Should -Be 'a@example.com'
+        $base.Syncro.EmailMode | Should -Be 'Applicable' -Because 'the general settings are not changed'
+    }
+    It 'Merge-ConfigTable accepts a missing mode table' {
+        $m = Merge-ConfigTable @{ EvidenceMode = 'Auto' } @{}
+        $m.EvidenceMode | Should -Be 'Auto'
+    }
+    It 'An event-time finding keeps its time in the key' {
+        $f = [pscustomobject]@{ Tier = 'Strong'; Rule = 'DEFENDER-DETECTION-RELEVANT'; Source = 'BuiltIn:Defender'; TimeUtc = '2026-12-10T20:20:31.000Z'; Detail = 'HackTool:Win32/Malgent!MTB F:\u1\curl.exe' }
+        $k = Get-FindingKey $f '2026-12-18T01:00:00.000Z'
+        $k | Should -Match '2026-12-10T20:20:31'
+        Get-FindingKey $f '2026-12-19T01:00:00.000Z' | Should -Be $k -Because 'the same event on the next day is not new'
+    }
+    It 'A point-in-time finding is the same on the next run even with a new process id' {
+        $a = [pscustomobject]@{ Tier = 'Strong'; Rule = 'PROC-LIVE-WORM-LOADER'; Source = 'BuiltIn:Processes'; TimeUtc = '2026-12-18T01:00:00.000Z'; Detail = 'Running: PID 4120 C:\x\iis.exe parent w3wp (2212)' }
+        $b = [pscustomobject]@{ Tier = 'Strong'; Rule = 'PROC-LIVE-WORM-LOADER'; Source = 'BuiltIn:Processes'; TimeUtc = '2026-12-19T01:00:00.000Z'; Detail = 'Running: PID 880 C:\x\iis.exe parent w3wp (3016)' }
+        Get-FindingKey $a '2026-12-18T01:00:00.000Z' | Should -Be (Get-FindingKey $b '2026-12-19T01:00:00.000Z')
+    }
+    It 'A different file is a different indicator' {
+        $a = [pscustomobject]@{ Tier = 'Strong'; Rule = 'FILE-WORM-LOADER-NAME'; Source = 'BuiltIn:Filesystem'; TimeUtc = '2026-12-15T02:00:00.000Z'; Detail = 'C:\inetpub\iis.exe' }
+        $b = [pscustomobject]@{ Tier = 'Strong'; Rule = 'FILE-WORM-LOADER-NAME'; Source = 'BuiltIn:Filesystem'; TimeUtc = '2026-12-15T02:00:00.000Z'; Detail = 'C:\Windows\Temp\iis.exe' }
+        Get-FindingKey $a 'x' | Should -Not -Be (Get-FindingKey $b 'x')
     }
 }

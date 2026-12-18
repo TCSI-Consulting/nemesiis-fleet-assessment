@@ -1,5 +1,5 @@
 <#
-NemesIIS / IIS OOB assessment and evidence collector v2.1
+NemesIIS / IIS OOB assessment and evidence collector v2.2
 Windows PowerShell 5.1. Windows Server 2016, 2019, 2022 and 2025.
 
 READ-ONLY with respect to server configuration. No patching, restarts, quarantine,
@@ -101,10 +101,23 @@ v2.1 (Dec 17 2026; sources: Microsoft Security Blog Dec 11 2026, "December 15, 2
   Spreading         ipdeny.com in the DNS cache, or one process with open connections to -OutboundScanMinAddresses or more
                     public addresses on ports 80 and 443 at run time, is Suspicious (point in time).
 
+v2.2 (Dec 18 2026; run modes for scheduled monitoring):
+  Mode              -Mode Assessment (default; reports everything, as before) or Monitor (for scheduled runs), else ScanConfig
+                    Mode. tools/Build-Release.ps1 -Mode builds one copy per mode, for RMMs that cannot pass parameters
+                    (Syncro adds its script variables as the first line, which a param block does not allow).
+  Monitor           alerts only for what this server's earlier runs have not reported: a new strong/confirmed indicator, a
+                    fix that was active and is not any more, or (with RaiseAttemptsAlert) more attempts before the fix.
+                    Exploit attempts alone never alert, in either mode. EvidenceMode Auto copies full evidence only for a new
+                    compromise alert. ScanConfig Modes.<mode> holds Parameters, Alerts and Reporting settings for one mode
+                    (the example config: Monitor emails and uploads only when an alert is raised).
+  State             every run writes NemesIIS-State_<computer>.json in the output folder: the strong/confirmed indicators
+                    reported so far, whether a fix was not active, and the attempts before the fix. Delete it to start over.
+  Syncro            UploadMode AlertsOnly; Recent Activity row and asset field show the mode and alerts held back.
+
 Examples (elevated PowerShell, or an RMM running as SYSTEM):
-  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.1.ps1
-  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.1.ps1 -ReviewStartUtc 2026-12-08T00:00:00Z -FocusStartUtc 2026-12-10T14:45:00Z -FocusEndUtc 2026-12-10T20:15:00Z
-  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.1.ps1 -EvidenceMode Never   (fleet triage, no full logs)
+  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.2.ps1
+  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.2.ps1 -ReviewStartUtc 2026-12-08T00:00:00Z -FocusStartUtc 2026-12-10T14:45:00Z -FocusEndUtc 2026-12-10T20:15:00Z
+  powershell.exe -ExecutionPolicy Bypass -File .\Invoke-NemesIISAssessment-v2.2.ps1 -EvidenceMode Never   (fleet triage, no full logs)
 #>
 [CmdletBinding()]
 param(
@@ -126,12 +139,13 @@ param(
  [int]$MaxEventsPerQuery = 200000,
  [string]$IocCsvPath = '',
  [Alias('NoSyncro')][switch]$NoReporting,                                                   # Local files only, whatever adapter the config names
- [string]$ConfigPath = ''                                                                    # Data-only .psd1 to use instead of the embedded scan config
+ [string]$ConfigPath = '',                                                                   # Data-only .psd1 to use instead of the embedded scan config
+ [ValidateSet('', 'Assessment', 'Monitor')][string]$Mode = ''                                # v2.2: run mode; default from ScanConfig (see the v2.2 notes)
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '2.1'
-$ScriptName = 'Invoke-NemesIISAssessment-v2.1.ps1'
+$ScriptVersion = '2.2'
+$ScriptName = 'Invoke-NemesIISAssessment-v2.2.ps1'
 # v2.0: every copy of this script carries this text, so PowerShell script blocks that hold it are skipped as the collector's own.
 $SelfScriptMarker = 'NemesIIS-Assessment self-marker'
 $Inv = [Globalization.CultureInfo]::InvariantCulture
@@ -151,17 +165,36 @@ function Get-ConfigValue($table, [string]$key, $default) { if ($table -is [Colle
 $configProblems = [System.Collections.Generic.List[string]]::new()
 $outRootText = [string](Get-ConfigValue $ScanConfig 'OutputRoot' '')
 if (!$outRootText -or $outRootText -notmatch '^(?i)[A-Z]:\\[^\\]+' -or $outRootText -match '[*?"<>|]') { throw "ScanConfig OutputRoot must be a full local folder path below a drive root, such as C:\ProgramData\NemesIIS (got '$outRootText'). Nothing was written." }
+function Merge-ConfigTable($base, $over) {
+ # v2.2: copy of $base with the keys of $over laid on top; nested tables are merged key by key.
+ $out = @{}
+ if ($base -is [Collections.IDictionary]) { foreach ($k in @($base.Keys)) { $out[$k] = $base[$k] } }
+ if ($over -is [Collections.IDictionary]) { foreach ($k in @($over.Keys)) { if ($out[$k] -is [Collections.IDictionary] -and $over[$k] -is [Collections.IDictionary]) { $out[$k] = Merge-ConfigTable $out[$k] $over[$k] } else { $out[$k] = $over[$k] } } }
+ return $out
+}
+# v2.2: run mode. Assessment reports everything (as before). Monitor, for scheduled runs, raises alerts only for compromise
+# indicators, lost fixes and attempt increases that this server's earlier runs have not reported (state file in the output
+# folder). Order: -Mode, then ScanConfig Mode (tools/Build-Release.ps1 -Mode sets it in the build), then Assessment.
+$runMode = 'Assessment'; $modeSource = 'default'
+$cfgMode = [string](Get-ConfigValue $ScanConfig 'Mode' '')
+if ($cfgMode) { $runMode = $cfgMode; $modeSource = 'ScanConfig Mode' }
+if ($Mode) { $runMode = $Mode; $modeSource = '-Mode' }
+$runMode = @(@('Assessment', 'Monitor') | Where-Object { $_ -eq $runMode.Trim() })[0]
+if (!$runMode) { throw "Run mode from $modeSource is not Assessment or Monitor. Nothing was written." }
+$isMonitor = $runMode -eq 'Monitor'
+# Settings for the mode (ScanConfig Modes.<mode>: Parameters, Alerts, Reporting) are laid over the general ones.
+$modeCfg = Get-ConfigValue (Get-ConfigValue $ScanConfig 'Modes' @{}) $runMode @{}
 # Parameter defaults from the config; a value given on the command line wins.
-$cfgParams = Get-ConfigValue $ScanConfig 'Parameters' @{}
+$cfgParams = Merge-ConfigTable (Get-ConfigValue $ScanConfig 'Parameters' @{}) (Get-ConfigValue $modeCfg 'Parameters' @{})
 $paramNames = @($MyInvocation.MyCommand.Parameters.Keys)
 foreach ($k in @($cfgParams.Keys)) {
- if ($paramNames -notcontains $k -or $k -in @('ConfigPath', 'NoReporting')) { $configProblems.Add("Parameters.$k is not a parameter of this script; ignored"); continue }
+ if ($paramNames -notcontains $k -or $k -in @('ConfigPath', 'NoReporting', 'Mode')) { $configProblems.Add("Parameters.$k is not a parameter of this script; ignored"); continue }
  if ($PSBoundParameters.ContainsKey($k)) { continue }
  try { Set-Variable -Name $k -Value $cfgParams[$k] } catch { throw "ScanConfig Parameters.${k}: $($_.Exception.Message). Nothing was written." }
 }
-$reportingCfg = Get-ConfigValue $ScanConfig 'Reporting' @{}
+$reportingCfg = Merge-ConfigTable (Get-ConfigValue $ScanConfig 'Reporting' @{}) (Get-ConfigValue $modeCfg 'Reporting' @{})
 $reportingAdapter = if ($NoReporting) { 'None' } else { [string](Get-ConfigValue $reportingCfg 'Adapter' 'None') }
-$alertCfg = Get-ConfigValue $ScanConfig 'Alerts' @{}
+$alertCfg = Merge-ConfigTable (Get-ConfigValue $ScanConfig 'Alerts' @{}) (Get-ConfigValue $modeCfg 'Alerts' @{})
 $selfPathPrefixes = @(Get-ConfigValue $ScanConfig 'SelfPathPrefixes' @() | Where-Object { $_ })
 $rxSelfPath = if ($selfPathPrefixes.Count) { '(?i)' + ((@($selfPathPrefixes | ForEach-Object { [regex]::Escape([string]$_) })) -join '|') } else { '' }
 $rxSelfScript = '(?i)' + ((@(@($SelfScriptMarker) + @(Get-ConfigValue $ScanConfig 'SelfScriptMarkers' @() | Where-Object { $_ }) | ForEach-Object { [regex]::Escape([string]$_) })) -join '|')
@@ -212,6 +245,14 @@ function XTime([datetime]$utc) { return $utc.ToString('yyyy-MM-dd''T''HH:mm:ss.f
 function AddFinding([string]$tier, [string]$rule, [string]$source, $timeUtc, [string]$detail, [string]$ref = '') {
  # Tiers: Attempt, AttemptRejected, Suspicious, Strong, ConfirmedExecution
  $script:findings.Add([pscustomobject]@{Tier = $tier; Rule = $rule; Source = $source; TimeUtc = (ToUtcText $timeUtc); Detail = $detail; EvidenceRef = $ref })
+}
+function Get-FindingKey($f, [string]$runTimeText) {
+ # v2.2: identity of a finding across runs, for Monitor mode. Point-in-time findings (stamped with this run's time, such as a
+ # running process) are keyed without the time and without numbers (process ids, counts), so they are not new on every run.
+ $t = [string]$f.TimeUtc; $d = ([string]$f.Detail -replace '\s+', ' ').Trim()
+ if ($d.Length -gt 400) { $d = $d.Substring(0, 400) }
+ if ($t -eq $runTimeText) { $t = 'run time'; $d = $d -replace '\d+', '#' }
+ return "$($f.Tier)|$($f.Rule)|$($f.Source)|$t|$d"
 }
 function AddExport([string]$set, [string]$item, [string]$state, [string]$file = '', [string]$err = '') {
  $bytes = 0L; if ($file -and (Test-Path -LiteralPath $file)) { $bytes = (Get-Item -LiteralPath $file).Length }
@@ -1155,7 +1196,7 @@ if ($crashTimes.Count) {
 
 # ===================================================================================
 Step 'IOC feed (embedded or supplied) and validation'
-$ioc = [ordered]@{ Source = 'Embedded'; FileName = $ScriptName; SHA256 = ''; FeedVersion = '1.8 (scripts v2.1 to v2.1; feed v1.7 plus the NemesIIS Autohunt worm indicators of the Microsoft blog December 15, 2026 update)'; RowsLoaded = 0; RowsRejected = 0; Status = 'Unknown'; RejectedRows = @() }
+$ioc = [ordered]@{ Source = 'Embedded'; FileName = $ScriptName; SHA256 = ''; FeedVersion = '1.8 (scripts v2.1 to v2.2; feed v1.7 plus the NemesIIS Autohunt worm indicators of the Microsoft blog December 15, 2026 update)'; RowsLoaded = 0; RowsRejected = 0; Status = 'Unknown'; RejectedRows = @() }
 $iocText = $EmbeddedIocCsv
 if ($IocCsvPath) {
  if (Test-Path -LiteralPath $IocCsvPath) { $iocText = [IO.File]::ReadAllText($IocCsvPath); $ioc.Source = 'File'; $ioc.FileName = $IocCsvPath }
@@ -1548,7 +1589,8 @@ else { $classification = 'Review'; $reasons.Add('Applicable IIS/ASP.NET surface;
 $n105519 = @($iisHits | Where-Object { $_.Rule -like 'IIS-REQ-105519*' }).Count
 if ($n105519) { $reasons.Add("$n105519 CVE-2026-105519 request shape(s) in IIS logs ($crashCoincidences near an IIS worker crash); IIS OOB update status $($patch.OobStatus)") }
 foreach ($g in $gaps) { $reasons.Add("Gap: $g") }
-$evidenceTriggered = switch ($EvidenceMode) { 'Always' { $true } 'Never' { $false } default { ($classification -in @('Critical', 'High', 'Unknown')) -or ($attempts.Count -gt 0) } }
+# v2.2: in Monitor mode, Auto copies full evidence only when a new compromise alert is raised (decided in the Report step).
+$evidenceTriggered = switch ($EvidenceMode) { 'Always' { $true } 'Never' { $false } default { if ($isMonitor) { $false } else { ($classification -in @('Critical', 'High', 'Unknown')) -or ($attempts.Count -gt 0) } } }
 Write-Host ("  Classification: {0}" -f $classification) -ForegroundColor Yellow
 
 # ===================================================================================
@@ -1657,12 +1699,31 @@ $alertPlan = [System.Collections.Generic.List[object]]::new()
 # v2.0: alert names come from ScanConfig Alerts; the reporting adapter decides where alerts go (an RMM alert, an email subject, a ticket).
 $catCompromise = [string](Get-ConfigValue $alertCfg 'Compromise' 'NemesIIS - Compromise indicators'); $catExposure = [string](Get-ConfigValue $alertCfg 'FixNotActive' 'NemesIIS - Fix not active'); $catAttempts = [string](Get-ConfigValue $alertCfg 'Attempts' 'NemesIIS - Exploit attempts')
 $AlertOnAttempts = [bool](Get-ConfigValue $alertCfg 'RaiseAttemptsAlert' $false)
-if ($strongFindings.Count) {
- $lines = @($strongFindings | Select-Object -First 5 | ForEach-Object { "[$($_.Tier)] $($_.Rule) $($_.TimeUtc) $(Collapse $_.Detail 160)" })
- $alertPlan.Add([pscustomobject]@{ Category = $catCompromise; Body = "$hostName (WAN $wanText) $($strongFindings.Count) strong/confirmed indicator(s). Isolate-before-reboot decision needed. Targeted evidence: $targetDir`r`n" + ($lines -join "`r`n") })
+# v2.2: what this server's earlier runs reported. Every run writes the state file; only Monitor mode uses it to hold back alerts.
+$statePath = Join-Path $root ("NemesIIS-State_{0}.json" -f $hostName)
+$prevState = $null
+if (Test-Path -LiteralPath $statePath) { try { $prevState = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Note 'State' "State file unreadable, so every indicator counts as new: $($_.Exception.Message)" } }
+$prevKeys = @{}; if ($prevState) { foreach ($k in @($prevState.ReportedIndicators)) { if ($k -and $k.Key) { $prevKeys[[string]$k.Key] = $k } } }
+$prevFixNotActive = [bool]($prevState -and $prevState.FixNotActive)
+$prevAttemptsBeforeFix = if ($prevState -and $prevState.AttemptsBeforeFix) { [int]$prevState.AttemptsBeforeFix } else { 0 }
+$runTimeText = ToUtcText $nowUtc
+$newStrong = @($strongFindings | Where-Object { !$prevKeys.ContainsKey((Get-FindingKey $_ $runTimeText)) })
+$attemptsBeforeFixTotal = $attemptsBeforeFix.Count + $unlistedBeforeFix
+$heldBack = [System.Collections.Generic.List[string]]::new()
+$alertStrong = if ($isMonitor) { $newStrong } else { $strongFindings }
+if ($alertStrong.Count) {
+ $lines = @($alertStrong | Select-Object -First 5 | ForEach-Object { "[$($_.Tier)] $($_.Rule) $($_.TimeUtc) $(Collapse $_.Detail 160)" })
+ $alertPlan.Add([pscustomobject]@{ Category = $catCompromise; Kind = 'Compromise'; Body = "$hostName (WAN $wanText) $($alertStrong.Count) $(if ($isMonitor) { 'new ' })strong/confirmed indicator(s)$(if ($strongFindings.Count -gt $alertStrong.Count) { " ($($strongFindings.Count - $alertStrong.Count) more already reported by earlier runs)" }). Isolate-before-reboot decision needed. Targeted evidence: $targetDir`r`n" + ($lines -join "`r`n") })
+} elseif ($strongFindings.Count) { $heldBack.Add("$catCompromise ($($strongFindings.Count) indicator(s), all reported by earlier runs)") }
+if ($fixNotActive) {
+ if ($isMonitor -and $prevFixNotActive) { $heldBack.Add("$catExposure (already reported by the previous run)") }
+ else { $alertPlan.Add([pscustomobject]@{ Category = $catExposure; Kind = 'FixNotActive'; Body = "$hostName (WAN $wanText) IIS/ASP.NET with active web bindings ($(@($exposedSites | ForEach-Object Name) -join ', ')). .NET fix $($patch.DotNetExpectedKB)=$($patch.DotNetStatus); IIS OOB $($patch.OobKB)=$($patch.OobStatus); restart pending=$pendingReboot. Exploit requests: $($hitStats['Total'])$(if ($lastAttemptUtc) { ", last $lastAttemptUtc UTC" }).$(if ($patch.DotNetStatus -in @('InstalledActivationUnknown', 'NotMapped', 'Unknown') -or $patch.OobStatus -in @('InstalledActivationUnknown', 'NotMapped', 'Unknown')) { ' Status cannot be verified automatically: restart, then re-run, or check manually.' }) No changes were made by the script." }) }
 }
-if ($fixNotActive) { $alertPlan.Add([pscustomobject]@{ Category = $catExposure; Body = "$hostName (WAN $wanText) IIS/ASP.NET with active web bindings ($(@($exposedSites | ForEach-Object Name) -join ', ')). .NET fix $($patch.DotNetExpectedKB)=$($patch.DotNetStatus); IIS OOB $($patch.OobKB)=$($patch.OobStatus); restart pending=$pendingReboot. Exploit requests: $($hitStats['Total'])$(if ($lastAttemptUtc) { ", last $lastAttemptUtc UTC" }).$(if ($patch.DotNetStatus -in @('InstalledActivationUnknown', 'NotMapped', 'Unknown') -or $patch.OobStatus -in @('InstalledActivationUnknown', 'NotMapped', 'Unknown')) { ' Status cannot be verified automatically: restart, then re-run, or check manually.' }) No changes were made by the script." }) }
-if ($AlertOnAttempts -and $attemptsBeforeFix.Count -and !$strongFindings.Count) { $alertPlan.Add([pscustomobject]@{ Category = $catAttempts; Body = "$hostName (WAN $wanText) $($attemptsBeforeFix.Count + $unlistedBeforeFix) exploit attempt(s) or suspicious finding(s) before verified fix activation; no strong indicators. First IIS request $(if ($iisHits.Count) { @($iisHits | Sort-Object TimeUtc)[0].TimeUtc } else { 'n/a' }). Targeted evidence: $targetDir" }) }
+if ($AlertOnAttempts -and $attemptsBeforeFix.Count -and !$strongFindings.Count) {
+ if ($isMonitor -and $attemptsBeforeFixTotal -le $prevAttemptsBeforeFix) { $heldBack.Add("$catAttempts (no attempts before fix activation beyond the $prevAttemptsBeforeFix already reported)") }
+ else { $alertPlan.Add([pscustomobject]@{ Category = $catAttempts; Kind = 'Attempts'; Body = "$hostName (WAN $wanText) $attemptsBeforeFixTotal exploit attempt(s) or suspicious finding(s) before verified fix activation; no strong indicators. First IIS request $(if ($iisHits.Count) { @($iisHits | Sort-Object TimeUtc)[0].TimeUtc } else { 'n/a' }). Targeted evidence: $targetDir" }) }
+}
+if ($isMonitor -and $EvidenceMode -eq 'Auto' -and @($alertPlan | Where-Object { $_.Kind -eq 'Compromise' }).Count) { $evidenceTriggered = $true; $evidence.Triggered = $true; $evidence.Directory = $evidenceDir; $evidence.Status = 'Pending: full copy runs after reporting' }
 $counts = [ordered]@{}; foreach ($t in @('ConfirmedExecution', 'Strong', 'Suspicious', 'Attempt', 'AttemptRejected')) { $counts[$t] = @($findings | Where-Object Tier -eq $t).Count }
 # v1.17: attempt total includes requests past the list cap (seen Dec 15 2026: Attempts=1000 shown beside 1917 requests). Only Attempt-tier
 # requests can be unlisted, because Suspicious ones are always listed.
@@ -1681,7 +1742,7 @@ $countsBySource = [ordered]@{ BuiltIn = @($findings | Where-Object { $_.Source -
 $hitStatusText = (@($hitStats['Status'].GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key) x$($_.Value)" }) -join ', ')
 $hitFolderText = (@($hitStats['Folder'].GetEnumerator() | Sort-Object Name | ForEach-Object { $fid = ($_.Name -replace '^W3SVC', ''); $sn = @($sites | Where-Object { [string]$_.Id -eq $fid } | ForEach-Object { $_.Name }) -join '/'; "$($_.Name)$(if ($sn) { " ($sn)" }) x$($_.Value)" }) -join ', ')
 $report = [ordered]@{
- Schema = 'NemesIIS-Assessment-v2.1'; ScriptVersion = $ScriptVersion; Script = $ScriptName; ScriptSHA256 = $scriptSha256; ScriptPath = $scriptPath; Computer = $hostName; CollectedUtc = (ToUtcText $nowUtc)
+ Schema = 'NemesIIS-Assessment-v2.2'; ScriptVersion = $ScriptVersion; Script = $ScriptName; ScriptSHA256 = $scriptSha256; ScriptPath = $scriptPath; Computer = $hostName; CollectedUtc = (ToUtcText $nowUtc)
  ReviewWindow = [ordered]@{ StartUtc = (ToUtcText $reviewStart); EndUtc = (ToUtcText $reviewEnd) }
  Classification = $classification; ClassificationReasons = @($reasons)
  FindingCountsByTier = $counts; FindingCountsBySource = $countsBySource; FindingsTotal = $findings.Count; FindingsListedMax = 100
@@ -1704,13 +1765,14 @@ $report = [ordered]@{
  OutboundWAN = [ordered]@{ Address = $wan; Note = 'Outbound address only; not proof of inbound exposure or NAT mapping' }; IISSites = $sites; ListeningTCP = $listening
  Folders = [ordered]@{ Targeted = $targetDir; TargetedMB = (DirMB $targetDir); Evidence = $evidence; EvidenceMB = (DirMB $evidenceDir); Transcript = $transcriptPath }
  AlertPlan = @($alertPlan | ForEach-Object Category)
+ Mode = [ordered]@{ Name = $runMode; Source = $modeSource; StateFile = $statePath; EarlierState = [bool]$prevState; NewIndicators = $newStrong.Count; IndicatorsReportedBefore = ($strongFindings.Count - $newStrong.Count); AlertsHeldBack = @($heldBack) }
  ScanConfig = [ordered]@{ Name = [string](Get-ConfigValue $ScanConfig 'Name' ''); Source = $configSource; ReportingAdapter = $reportingAdapter }
  ExportFailures = @($exportStatus | Where-Object { $_.Status -notin @('Exported', 'Written', 'Copied') } | Select-Object Set, Item, Status, Error)
  CollectionStatus = $status; ProcessTelemetry = $procTelemetry; Gaps = @($gaps); Warnings = @($warnings)
  Limitations = @('HTTP status codes do not prove success or failure', 'Absence of indicators is not proof of a clean server', 'Process evidence depends on Security 4688 auditing with command lines and on log retention (see Channel-Inventory.csv)', 'IIS worker children outside focus windows are found by exact parent-path match; unusual path casing is caught only inside focus windows', 'Network IOC checks are point-in-time', 'Outbound WAN address is not proof of inbound exposure; use the external tester', 'Windows Update history times are taken from the Windows Update API and treated as UTC', 'No remediation, machine-key rotation or configuration change is performed')
 }
 $report | ConvertTo-Json -Depth 8 | Out-File -LiteralPath $reportPath -Encoding UTF8
-$summary = "NemesIIS v$ScriptVersion $hostName WAN=$wanText Classification=$classification Confirmed=$($counts.ConfirmedExecution) Strong=$($counts.Strong) Suspicious=$($counts.Suspicious) Attempts=$attemptTotal IISRequests=$($hitStats['Total']) LastAttempt=$(if ($lastAttemptUtc) { $lastAttemptUtc } else { 'none' }) .NET=$($patch.DotNetStatus) IIS_OOB=$($patch.OobStatus) Build=$($patch.RunningBuild) RebootPending=$pendingReboot IOCFeed=$($ioc.Status)/$($ioc.RowsLoaded) Evidence=$(if ($evidenceTriggered) { 'Pending' } else { 'NotTriggered' }) TargetedFailures=$(@($exportStatus | Where-Object { $_.Set -eq 'Targeted' -and $_.Status -notin @('Exported', 'Written', 'Copied') }).Count) ProcAudit=$($procTelemetry.Events4688)/$($procTelemetry.CommandLines) Gaps=$($gaps.Count) Warnings=$($warnings.Count)"
+$summary = "NemesIIS v$ScriptVersion $hostName Mode=$runMode WAN=$wanText Classification=$classification Confirmed=$($counts.ConfirmedExecution) Strong=$($counts.Strong) Suspicious=$($counts.Suspicious) Attempts=$attemptTotal IISRequests=$($hitStats['Total']) LastAttempt=$(if ($lastAttemptUtc) { $lastAttemptUtc } else { 'none' }) .NET=$($patch.DotNetStatus) IIS_OOB=$($patch.OobStatus) Build=$($patch.RunningBuild) RebootPending=$pendingReboot IOCFeed=$($ioc.Status)/$($ioc.RowsLoaded) Evidence=$(if ($evidenceTriggered) { 'Pending' } else { 'NotTriggered' }) TargetedFailures=$(@($exportStatus | Where-Object { $_.Set -eq 'Targeted' -and $_.Status -notin @('Exported', 'Written', 'Copied') }).Count) ProcAudit=$($procTelemetry.Events4688)/$($procTelemetry.CommandLines) Gaps=$($gaps.Count) Warnings=$($warnings.Count)"
 Write-Output $summary
 Write-Output "Report:   $reportPath"
 Write-Output "Targeted: $targetDir"
@@ -1751,6 +1813,7 @@ function Get-ReportDigest([string]$packageLine) {
  if ($langRows.Count) { [void]$sb.AppendLine('COMPILATION LANGUAGE (information only; never changes the classification):'); foreach ($lr in @($langRows | Select-Object -First 15)) { [void]$sb.AppendLine("  $($lr.Site) $($lr.Application) = $($lr.DefaultLanguage) (set in $($lr.SetIn))") }; if ($langRows.Count -gt 15) { [void]$sb.AppendLine("  ... $($langRows.Count - 15) more in Compilation-Language.csv") } }
  [void]$sb.AppendLine("Classification: $classification"); foreach ($r in $reasons) { [void]$sb.AppendLine("  - $r") }
  [void]$sb.AppendLine("Alerts raised: $(if ($alertPlan.Count) { (@($alertPlan | ForEach-Object Category) -join '; ') } else { 'none' })")
+ [void]$sb.AppendLine("Mode: $runMode ($modeSource)$(if ($heldBack.Count) { "; held back as already reported: $(@($heldBack) -join '; ')" })")
  [void]$sb.AppendLine(''); [void]$sb.AppendLine('PATCH')
  [void]$sb.AppendLine("  .NET: expected $($patch.DotNetExpectedKB) ($($patch.DotNetVersion)) status $($patch.DotNetStatus); installed $($patch.DotNetInstallUtc) [$($patch.DotNetInstallSource)]; active since $($patch.DotNetActiveSinceUtc)$(if ($patch.DotNetActiveSinceSource) { " ($($patch.DotNetActiveSinceSource))" }))")
  [void]$sb.AppendLine("  System.Web.dll: lowest copy $($patch.DotNetFileBuild), fixed from $($patch.DotNetFixedBuild) ($(@($patch.DotNetFileCheck).Count) copies checked); Framework64 copy $($patch.SystemWebVersion)")
@@ -1787,6 +1850,7 @@ $reportContext = [ordered]@{
  StrongCount = $strongFindings.Count; AttemptTotal = $attemptTotal; IisRequestCount = $hitStats['Total']; LastAttemptUtc = $lastAttemptUtc
  DotNetStatus = $patch.DotNetStatus; OobStatus = $patch.OobStatus; ProcessAuditing = $procLabel; AdvisoryCount = $advisories.Count
  TargetedFailures = @($exportStatus | Where-Object { $_.Set -eq 'Targeted' -and $_.Status -notin @('Exported', 'Written', 'Copied') }).Count
+ Mode = $runMode; AlertsHeldBack = @($heldBack)
  Config = $reportingCfg; Handled = $false; Package = $null
 }
 if ($reportingAdapter -ne 'None' -and $ReportingAdapters[$reportingAdapter].Report) {
@@ -1803,6 +1867,16 @@ if (!$reportContext.Handled) {
   } catch { Write-Warning "Targeted package not created: $($_.Exception.Message)" }
  }
 }
+# v2.2: record what this run reported, for the next Monitor run. Earlier entries are kept (newest 1000), so an indicator that
+# leaves the review window and comes back is still known. Written inside the output folder only.
+try {
+ $stateRows = [System.Collections.Generic.List[object]]::new(); $seen = @{}
+ foreach ($f in $strongFindings) { $k = Get-FindingKey $f $runTimeText; if ($seen.ContainsKey($k)) { continue }; $seen[$k] = $true; $first = if ($prevKeys.ContainsKey($k)) { [string]$prevKeys[$k].FirstReportedUtc } else { $runTimeText }; $stateRows.Add([pscustomobject]@{ Key = $k; Rule = $f.Rule; Tier = $f.Tier; TimeUtc = $f.TimeUtc; FirstReportedUtc = $first; LastSeenUtc = $runTimeText }) }
+ foreach ($k in @($prevKeys.Keys)) { if (!$seen.ContainsKey($k)) { $stateRows.Add($prevKeys[$k]) } }
+ $stateOut = [ordered]@{ Schema = 'NemesIIS-State-v1'; Computer = $hostName; UpdatedUtc = $runTimeText; LastMode = $runMode; LastScriptVersion = $ScriptVersion; FixNotActive = $fixNotActive; AttemptsBeforeFix = $attemptsBeforeFixTotal; ReportedIndicators = @($stateRows | Sort-Object { [string]$_.LastSeenUtc } -Descending | Select-Object -First 1000) }
+ $stateOut | ConvertTo-Json -Depth 4 | Out-File -LiteralPath $statePath -Encoding UTF8
+ Write-Output "State: $statePath ($(@($stateOut.ReportedIndicators).Count) indicator(s) recorded; mode $runMode)"
+} catch { Write-Warning "State file not written; the next Monitor run treats every indicator as new: $($_.Exception.Message)" }
 # ===================================================================================
 Step 'Full evidence (complete IIS logs and event channels; after reporting)'
 if ($evidenceTriggered) {

@@ -70,6 +70,16 @@ $text = @"
     SelfPathPrefixes = $(QList $selfPaths)
     SelfScriptMarkers = @()
 
+    # v2.2: Assessment reports everything; Monitor (scheduled runs) alerts only on what earlier runs did not report.
+    Mode = 'Assessment'
+    Modes = @{
+        Monitor = @{
+            Reporting = @{
+                Syncro = @{ EmailMode = 'AlertsOnly'; UploadMode = 'AlertsOnly' }
+            }
+        }
+    }
+
     Parameters = @{
         ReviewStartUtc        = ''
         MaxReviewDays         = 45

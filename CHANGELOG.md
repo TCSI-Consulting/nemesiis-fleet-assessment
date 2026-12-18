@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.2 (2026-12-18): Monitor mode for scheduled runs
+
+- `-Mode Monitor` for scheduled runs: alerts only for what the server's earlier runs did not report (a new strong or
+  confirmed indicator, a lost fix, or more attempts before the fix). `-Mode Assessment` (default) reports everything.
+- Each run records what it reported in `NemesIIS-State_<computer>.json` in the output folder.
+- Config: `Mode` and `Modes.<mode>` settings. `tools\Build-Release.ps1 -Mode Monitor` builds a copy for RMMs that cannot pass
+  parameters.
+- Syncro example adapter: `UploadMode AlertsOnly`.
+- Tested before release through an RMM on Windows Server 2019 and 2022: a Monitor run alerted once, a second run on the
+  same findings stayed quiet, and an Assessment run gave the same results as v2.1.
+
 ## v2.1 (2026-12-17): NemesIIS Autohunt worm checks
 
 - Checks for the self-spreading worm that Microsoft described on December 15, 2026: its scheduled tasks, loader files and
